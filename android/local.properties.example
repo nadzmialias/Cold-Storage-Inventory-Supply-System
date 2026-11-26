@@ -1,0 +1,6 @@
+# Copy this file to android/local.properties (which is gitignored) and fill in your values.
+# Android Studio automatically populates sdk.dir when you open the android/ project.
+
+sdk.dir=C\:\\Users\\YOUR_USERNAME\\AppData\\Local\\Android\\Sdk
+SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+SUPABASE_PUBLISHABLE_KEY=sb_publishable_YOUR_KEY_HERE

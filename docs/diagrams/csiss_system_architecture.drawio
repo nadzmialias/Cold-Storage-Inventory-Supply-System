@@ -1,0 +1,86 @@
+<?xml version="1.0" ?>
+<mxfile host="app.diagrams.net" agent="CSISS Generator" version="24.7.17">
+  <diagram id="csiss_arch_simple" name="CSISS System Architecture">
+    <mxGraphModel dx="1040" dy="700" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1040" pageHeight="700" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="C_APP" value="Client Tier — Android App (Kotlin / Jetpack Compose, MVVM)" style="swimlane;whiteSpace=wrap;html=1;startSize=32;rounded=1;arcSize=6;fillColor=#F8FAFC;strokeColor=#132945;strokeWidth=1.5;fontStyle=1;fontSize=12;fontColor=#0F172A;collapsible=0;" parent="1" vertex="1">
+          <mxGeometry x="40" y="30" width="500" height="225" as="geometry"/>
+        </mxCell>
+        <mxCell id="app_ui" value="&lt;b&gt;UI Layer (Jetpack Compose)&lt;/b&gt;&lt;br&gt;Stock, Inventory, Temp, Alerts, Suppliers, Reorders, Claims, Reports, Users" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#334155;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_APP" vertex="1">
+          <mxGeometry x="20" y="44" width="460" height="48" as="geometry"/>
+        </mxCell>
+        <mxCell id="app_vm" value="&lt;b&gt;ViewModel Layer&lt;/b&gt; — UI State (StateFlow) &amp; App Logic" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#1D4ED8;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_APP" vertex="1">
+          <mxGeometry x="20" y="108" width="460" height="42" as="geometry"/>
+        </mxCell>
+        <mxCell id="app_repo" value="&lt;b&gt;Repository Layer&lt;/b&gt; — Supabase SDK, Ktor Client &amp; PDF/CSV Export" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EEF2FF;strokeColor=#312E81;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_APP" vertex="1">
+          <mxGeometry x="20" y="166" width="460" height="44" as="geometry"/>
+        </mxCell>
+        <mxCell id="C_IOT" value="IoT Edge Tier — Cold Storage Sensor Node" style="swimlane;whiteSpace=wrap;html=1;startSize=32;rounded=1;arcSize=6;fillColor=#F0F9FF;strokeColor=#0369A1;strokeWidth=1.5;fontStyle=1;fontSize=12;fontColor=#0F172A;collapsible=0;" parent="1" vertex="1">
+          <mxGeometry x="580" y="30" width="420" height="225" as="geometry"/>
+        </mxCell>
+        <mxCell id="iot_sensor" value="&lt;b&gt;DS18B20&lt;/b&gt;&lt;br&gt;Temp Sensor" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0369A1;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_IOT" vertex="1">
+          <mxGeometry x="20" y="48" width="160" height="52" as="geometry"/>
+        </mxCell>
+        <mxCell id="iot_lcd" value="&lt;b&gt;16x2 I2C LCD&lt;/b&gt;&lt;br&gt;Local Display" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0369A1;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_IOT" vertex="1">
+          <mxGeometry x="240" y="48" width="160" height="52" as="geometry"/>
+        </mxCell>
+        <mxCell id="iot_esp32" value="&lt;b&gt;ESP32 Microcontroller&lt;/b&gt;&lt;br&gt;WiFi, HTTPS Upload &amp; Realtime Sync" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E0F2FE;strokeColor=#0369A1;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_IOT" vertex="1">
+          <mxGeometry x="20" y="146" width="380" height="64" as="geometry"/>
+        </mxCell>
+        <mxCell id="C_CLOUD" value="Cloud Backend Tier — Supabase Serverless BaaS" style="swimlane;whiteSpace=wrap;html=1;startSize=32;rounded=1;arcSize=6;fillColor=#F5F3FF;strokeColor=#4C1D95;strokeWidth=1.5;fontStyle=1;fontSize=12;fontColor=#0F172A;collapsible=0;" parent="1" vertex="1">
+          <mxGeometry x="40" y="325" width="960" height="150" as="geometry"/>
+        </mxCell>
+        <mxCell id="sb_auth" value="&lt;b&gt;Supabase Auth&lt;/b&gt;&lt;br&gt;Login, JWT Sessions,&lt;br&gt;Email Invite &amp; Password Reset" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#4C1D95;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_CLOUD" vertex="1">
+          <mxGeometry x="20" y="48" width="250" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="sb_api" value="&lt;b&gt;API, Edge Functions &amp; Storage&lt;/b&gt;&lt;br&gt;PostgREST + RLS, Database RPCs,&lt;br&gt;Edge Functions &amp; Product Images" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#4C1D95;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_CLOUD" vertex="1">
+          <mxGeometry x="295" y="48" width="370" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="sb_rt" value="&lt;b&gt;Supabase Realtime&lt;/b&gt;&lt;br&gt;Broadcast Channel&lt;br&gt;(Temperature Limit Sync)" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#4C1D95;strokeWidth=1.2;fontSize=11;fontColor=#0F172A;spacingLeft=8;spacingRight=8;" parent="C_CLOUD" vertex="1">
+          <mxGeometry x="690" y="48" width="250" height="84" as="geometry"/>
+        </mxCell>
+        <mxCell id="C_DATA" value="Data Tier — Managed PostgreSQL Database" style="swimlane;whiteSpace=wrap;html=1;startSize=32;rounded=1;arcSize=6;fillColor=#ECFDF5;strokeColor=#065F46;strokeWidth=1.5;fontStyle=1;fontSize=12;fontColor=#0F172A;collapsible=0;" parent="1" vertex="1">
+          <mxGeometry x="40" y="535" width="960" height="135" as="geometry"/>
+        </mxCell>
+        <mxCell id="db_pg" value="&lt;b&gt;PostgreSQL 15+ (Row-Level Security, Triggers &amp; Constraints)&lt;/b&gt;&lt;br&gt;Users, Products, Inventory Batches, Stock Transactions, Temperature Logs, System Alerts, Suppliers, Reorders, Claims &amp; Reports" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#FFFFFF;strokeColor=#065F46;strokeWidth=1.4;fontSize=11;fontColor=#0F172A;spacingLeft=12;spacingRight=12;spacingBottom=4;" parent="C_DATA" vertex="1">
+          <mxGeometry x="40" y="44" width="880" height="78" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_1" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="app_ui" target="app_vm">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_2" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="app_vm" target="app_repo">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_3" value="OneWire" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=none;startFill=0;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.21;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="iot_sensor" target="iot_esp32">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_4" value="I2C" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=none;startFill=0;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.79;exitY=0.0;exitDx=0;exitDy=0;entryX=0.5;entryY=1.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="iot_esp32" target="iot_lcd">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_5" value="HTTPS / JWT" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.27;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="app_repo" target="sb_auth">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_6" value="HTTPS / REST &amp; RPC" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=1.0;exitDx=0;exitDy=0;entryX=0.25;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="app_repo" target="sb_api">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_7" value="HTTPS / Device Key" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.14;exitY=1.0;exitDx=0;exitDy=0;entryX=0.86;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="iot_esp32" target="sb_api">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_8" value="WebSocket (WSS)" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;dashed=1;dashPattern=5 4;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.67;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="iot_esp32" target="sb_rt">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_9" value="Auth Sync" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.12;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="sb_auth" target="db_pg">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_10" value="SQL / RLS" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=classic;startFill=1;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.5;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="sb_api" target="db_pg">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="e_11" value="Limit Trigger" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#1E293B;strokeWidth=1.3;endArrow=classic;endFill=1;startArrow=none;startFill=0;dashed=1;dashPattern=5 4;fontSize=10;fontColor=#0F172A;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1.0;exitDx=0;exitDy=0;entryX=0.88;entryY=0.0;entryDx=0;entryDy=0;" parent="1" edge="1" source="sb_rt" target="db_pg">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
