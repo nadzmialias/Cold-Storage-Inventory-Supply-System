@@ -2,6 +2,8 @@ package com.csiss.inventory.data
 
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
@@ -70,7 +72,7 @@ class AlertRepository {
         private val localStatusOverrides = mutableMapOf<Long, String>()
     }
 
-    suspend fun loadAndSyncAlerts(): List<SystemAlertRow> {
+    suspend fun loadAndSyncAlerts(): List<SystemAlertRow> = withContext(Dispatchers.IO) {
         val existing = runCatching {
             db.from("system_alerts")
                 .select {
@@ -186,7 +188,7 @@ class AlertRepository {
                 .decodeList<SystemAlertRow>()
         }.getOrDefault(existing)
 
-        return fallbackLiveAlerts + refreshedDbAlerts
+        fallbackLiveAlerts + refreshedDbAlerts
     }
 
     private suspend fun tryInsertAlert(
@@ -196,7 +198,7 @@ class AlertRepository {
         alertType: String,
         title: String,
         message: String
-    ): Boolean {
+    ): Boolean = withContext(Dispatchers.IO) {
         for (candidateStatus in listOf("OPEN", "ACTIVE", "UNREAD")) {
             val success = runCatching {
                 db.from("system_alerts").insert(
@@ -211,15 +213,15 @@ class AlertRepository {
                     )
                 )
             }.isSuccess
-            if (success) return true
+            if (success) return@withContext true
         }
-        return false
+        false
     }
 
-    suspend fun acknowledgeAlert(alertId: Long) {
+    suspend fun acknowledgeAlert(alertId: Long) = withContext(Dispatchers.IO) {
         if (alertId < 0) {
             localStatusOverrides[alertId] = "ACKNOWLEDGED"
-            return
+            return@withContext
         }
         val nowIso = Instant.now().toString()
         db.from("system_alerts").update(
@@ -232,10 +234,10 @@ class AlertRepository {
         }
     }
 
-    suspend fun resolveAlert(alertId: Long, currentAckAt: String?) {
+    suspend fun resolveAlert(alertId: Long, currentAckAt: String?) = withContext(Dispatchers.IO) {
         if (alertId < 0) {
             localStatusOverrides[alertId] = "RESOLVED"
-            return
+            return@withContext
         }
         val nowIso = Instant.now().toString()
         db.from("system_alerts").update(

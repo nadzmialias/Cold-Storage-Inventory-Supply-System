@@ -22,7 +22,7 @@ internal fun SupplierList(
     suppliers: List<Supplier>,
     search: String,
     onSearch: (String) -> Unit,
-    onAdd: () -> Unit,
+    onAdd: (() -> Unit)?,
     onSelect: (Long) -> Unit,
     onRefresh: () -> Unit,
     isRefreshing: Boolean,
@@ -105,12 +105,14 @@ internal fun SupplierList(
             )
         }
 
-        // + Add New Supplier Button
-        item {
-            PrimaryButton(
-                label = "+ Add New Supplier",
-                onClick = onAdd
-            )
+        // + Add New Supplier Button (Admin only)
+        if (onAdd != null) {
+            item {
+                PrimaryButton(
+                    label = "+ Add New Supplier",
+                    onClick = onAdd
+                )
+            }
         }
 
         // Section header
