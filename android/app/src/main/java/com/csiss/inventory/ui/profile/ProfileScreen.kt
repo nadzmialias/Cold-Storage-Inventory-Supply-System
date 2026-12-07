@@ -110,10 +110,10 @@ fun ProfileScreen(
                         )
 
                         Text(
-                            text = if (user.role == "ADMIN") {
-                                "Administrator"
-                            } else {
-                                "Staff"
+                            text = when (user.role) {
+                                "ADMIN" -> "Administrator"
+                                "SUPPLIER" -> "Supplier"
+                                else -> "Staff"
                             },
                             color = TextMuted,
                             fontSize = 14.sp

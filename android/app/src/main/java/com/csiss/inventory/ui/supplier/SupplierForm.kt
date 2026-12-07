@@ -15,17 +15,20 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SupplierForm(
     supplier: Supplier?,
+    isSaving: Boolean = false,
     back: () -> Unit,
-    save: (String, String, String, String, String) -> Unit,
+    save: (String, String, String, String, String, String) -> Unit,
     delete: (() -> Unit)? = null
 ) {
     var name by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.name.orEmpty()) }
     var contactPerson by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.contactPerson.orEmpty()) }
+    var username by rememberSaveable(supplier?.id) { mutableStateOf("") }
     var phone by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.phone.orEmpty()) }
     var email by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.email.orEmpty()) }
     var address by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.address.orEmpty()) }
 
     var nameError by rememberSaveable { mutableStateOf("") }
+    var usernameError by rememberSaveable { mutableStateOf("") }
     var phoneError by rememberSaveable { mutableStateOf("") }
     var emailError by rememberSaveable { mutableStateOf("") }
 
@@ -39,8 +42,12 @@ internal fun SupplierForm(
         item {
             SupplierScreenTitle(
                 title = if (isEdit) "Edit supplier" else "Add supplier",
-                caption = "Complete the required information.",
-                back = back
+                caption = if (isEdit) {
+                    "Update the supplier information."
+                } else {
+                    "Complete the details below. An invitation will be sent to the representative's email."
+                },
+                back = { if (!isSaving) back() }
             )
         }
 
@@ -67,6 +74,22 @@ internal fun SupplierForm(
             )
         }
 
+        // Portal Account Username * (new supplier only)
+        if (!isEdit) {
+            item {
+                SupplierField(
+                    value = username,
+                    onChange = {
+                        username = it
+                        usernameError = ""
+                    },
+                    label = "Account username * (for supplier login)",
+                    isError = usernameError.isNotEmpty(),
+                    errorMessage = usernameError
+                )
+            }
+        }
+
         // Phone Number *
         item {
             SupplierField(
@@ -90,7 +113,11 @@ internal fun SupplierForm(
                     email = it
                     emailError = ""
                 },
-                label = "Email address * (must have @)",
+                label = if (isEdit) {
+                    "Email address * (must have @)"
+                } else {
+                    "Representative email * (invitation will be sent)"
+                },
                 keyboard = KeyboardType.Email,
                 isError = emailError.isNotEmpty(),
                 errorMessage = emailError
@@ -112,8 +139,14 @@ internal fun SupplierForm(
         item {
             Spacer(Modifier.height(8.dp))
             PrimaryButton(
-                label = if (isEdit) "Update" else "Save",
+                label = when {
+                    isSaving && !isEdit -> "Sending Invitation…"
+                    isSaving -> "Updating…"
+                    isEdit -> "Update"
+                    else -> "Save & Invite"
+                },
                 onClick = {
+                    if (isSaving) return@PrimaryButton
                     var isValid = true
 
                     // 1. Name validation
@@ -122,7 +155,22 @@ internal fun SupplierForm(
                         isValid = false
                     }
 
-                    // 2. Phone validation
+                    // 2. Username validation (create only)
+                    val trimmedUsername = username.trim()
+                    if (!isEdit) {
+                        if (trimmedUsername.isBlank()) {
+                            usernameError = "Username is required"
+                            isValid = false
+                        } else if (trimmedUsername.any { it.isWhitespace() }) {
+                            usernameError = "Username cannot contain spaces"
+                            isValid = false
+                        } else if (trimmedUsername.length < 3 || trimmedUsername.length > 50) {
+                            usernameError = "Username must be 3–50 characters"
+                            isValid = false
+                        }
+                    }
+
+                    // 3. Phone validation
                     val trimmedPhone = phone.trim()
                     val digits = trimmedPhone.filter { it.isDigit() }
                     if (trimmedPhone.isBlank()) {
@@ -136,7 +184,7 @@ internal fun SupplierForm(
                         isValid = false
                     }
 
-                    // 3. Email validation
+                    // 4. Email validation
                     val trimmedEmail = email.trim()
                     if (trimmedEmail.isBlank()) {
                         emailError = "Email address is required"
@@ -150,7 +198,14 @@ internal fun SupplierForm(
                     }
 
                     if (isValid) {
-                        save(name.trim(), contactPerson.trim(), trimmedPhone, trimmedEmail, address.trim())
+                        save(
+                            name.trim(),
+                            contactPerson.trim(),
+                            trimmedPhone,
+                            trimmedEmail,
+                            address.trim(),
+                            trimmedUsername
+                        )
                     }
                 }
             )
@@ -161,7 +216,7 @@ internal fun SupplierForm(
             item {
                 OutlinedDeleteButton(
                     label = "Delete",
-                    onClick = delete
+                    onClick = { if (!isSaving) delete() }
                 )
             }
         }
@@ -169,7 +224,8 @@ internal fun SupplierForm(
         // Cancel Button
         item {
             TextButton(
-                onClick = back,
+                onClick = { if (!isSaving) back() },
+                enabled = !isSaving,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(

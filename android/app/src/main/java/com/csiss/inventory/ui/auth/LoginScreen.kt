@@ -230,7 +230,7 @@ fun LoginScreen() {
                                 )
                             ) {
                                 Text(
-                                    text = "Use your staff or administrator account.",
+                                    text = "Use your staff, administrator, or supplier account.",
                                     color = TextSecondary,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(top = 4.dp)

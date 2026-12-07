@@ -27,16 +27,19 @@ private enum class SupplierPage {
 @Composable
 fun SupplierScreen(
     modifier: Modifier = Modifier,
+    userRole: String = "STAFF",
     onHome: (() -> Unit)? = null,
     onAlerts: (() -> Unit)? = null,
     onProfile: (() -> Unit)? = null
 ) {
+    val isAdmin = userRole == "ADMIN"
     val isPreview = LocalInspectionMode.current
     val scope = rememberCoroutineScope()
 
     var databaseStatus by remember { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf("") }
+    var noticeDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isRefreshing by remember { mutableStateOf(!isPreview) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var hasLoadedData by remember { mutableStateOf(isPreview) }
@@ -82,11 +85,14 @@ fun SupplierScreen(
     val selected = suppliers.firstOrNull { it.id == selectedId }
 
     val goBack: () -> Unit = {
-        page = when (page) {
-            SupplierPage.Edit -> SupplierPage.Details
-            SupplierPage.Details -> SupplierPage.List
-            SupplierPage.Add -> SupplierPage.List
-            SupplierPage.List -> SupplierPage.List
+        if (!isSaving) {
+            saveError = ""
+            page = when (page) {
+                SupplierPage.Edit -> SupplierPage.Details
+                SupplierPage.Details -> SupplierPage.List
+                SupplierPage.Add -> SupplierPage.List
+                SupplierPage.List -> SupplierPage.List
+            }
         }
     }
 
@@ -152,10 +158,12 @@ fun SupplierScreen(
                                 suppliers = suppliers,
                                 search = search,
                                 onSearch = { search = it },
-                                onAdd = {
-                                    saveError = ""
-                                    page = SupplierPage.Add
-                                },
+                                onAdd = if (isAdmin) {
+                                    {
+                                        saveError = ""
+                                        page = SupplierPage.Add
+                                    }
+                                } else null,
                                 onSelect = { id ->
                                     selectedId = id
                                     page = SupplierPage.Details
@@ -184,46 +192,87 @@ fun SupplierScreen(
                     }
 
                     SupplierPage.Add, SupplierPage.Edit -> {
-                        SupplierForm(
-                            supplier = if (page == SupplierPage.Edit) selected else null,
-                            back = goBack,
-                            save = { name, contactPerson, phone, email, address ->
-                                isSaving = true
-                                saveError = ""
-                                scope.launch {
-                                    try {
-                                        if (selected == null || page == SupplierPage.Add) {
-                                            insertSupplierData(name, contactPerson, phone, email, address)
-                                            reloadKey++
-                                            page = SupplierPage.List
-                                        } else {
-                                            updateSupplierData(selected.id, name, contactPerson, phone, email, address)
-                                            val index = suppliers.indexOfFirst { it.id == selected.id }
-                                            if (index >= 0) {
-                                                suppliers[index] = selected.copy(
+                        if (page == SupplierPage.Add && !isAdmin) {
+                            page = SupplierPage.List
+                        } else {
+                            SupplierForm(
+                                supplier = if (page == SupplierPage.Edit) selected else null,
+                                isSaving = isSaving,
+                                back = goBack,
+                                save = { name, contactPerson, phone, email, address, username ->
+                                    isSaving = true
+                                    saveError = ""
+                                    scope.launch {
+                                        try {
+                                            if (selected == null || page == SupplierPage.Add) {
+                                                val created = inviteAndInsertSupplierData(
                                                     name = name,
                                                     contactPerson = contactPerson,
                                                     phone = phone,
                                                     email = email,
-                                                    address = address
+                                                    address = address,
+                                                    username = username
                                                 )
+                                                suppliers.add(0, created)
+                                                reloadKey++
+                                                page = SupplierPage.List
+                                                noticeDialog = "Supplier Invited" to
+                                                    "${created.name} has been added and an invitation email was sent to ${created.email}."
+                                            } else {
+                                                updateSupplierData(selected.id, name, contactPerson, phone, email, address)
+                                                val index = suppliers.indexOfFirst { it.id == selected.id }
+                                                if (index >= 0) {
+                                                    suppliers[index] = selected.copy(
+                                                        name = name,
+                                                        contactPerson = contactPerson,
+                                                        phone = phone,
+                                                        email = email,
+                                                        address = address
+                                                    )
+                                                }
+                                                page = SupplierPage.Details
                                             }
-                                            page = SupplierPage.Details
+                                        } catch (error: CancellationException) {
+                                            throw error
+                                        } catch (error: SupplierInviteException) {
+                                            android.util.Log.w("SupplierInvite", "${error.code}: ${error.message}")
+                                            when (error.code) {
+                                                "EMAIL_ALREADY_REGISTERED" -> {
+                                                    saveError = ""
+                                                    page = SupplierPage.List
+                                                    noticeDialog = "Account Already Created" to
+                                                        "An account with this email has already been created. Supplier addition has been cancelled."
+                                                }
+                                                "USERNAME_EXISTS", "VALIDATION_ERROR" -> {
+                                                    saveError = error.message
+                                                }
+                                                else -> {
+                                                    saveError = ""
+                                                    page = SupplierPage.List
+                                                    noticeDialog = "Supplier Addition Failed" to
+                                                        "Failed to invite supplier (${error.message}). Supplier addition has failed."
+                                                }
+                                            }
+                                        } catch (error: Exception) {
+                                            android.util.Log.e("SupplierSave", "Save error", error)
+                                            if (page == SupplierPage.Add) {
+                                                saveError = ""
+                                                page = SupplierPage.List
+                                                noticeDialog = "Supplier Addition Failed" to
+                                                    "Failed to send supplier invitation. Supplier addition has failed."
+                                            } else {
+                                                saveError = "Failed to save supplier. Check network."
+                                            }
+                                        } finally {
+                                            isSaving = false
                                         }
-                                    } catch (error: CancellationException) {
-                                        throw error
-                                    } catch (error: Exception) {
-                                        android.util.Log.e("SupplierSave", "Save error", error)
-                                        saveError = "Failed to save supplier. Check network."
-                                    } finally {
-                                        isSaving = false
                                     }
-                                }
-                            },
-                            delete = if (page == SupplierPage.Edit) {
-                                { deleteDialog = true }
-                            } else null
-                        )
+                                },
+                                delete = if (page == SupplierPage.Edit) {
+                                    { deleteDialog = true }
+                                } else null
+                            )
+                        }
                     }
                 }
             }
@@ -248,8 +297,13 @@ fun SupplierScreen(
                                     selectedId = null
                                     deleteDialog = false
                                     page = SupplierPage.List
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
                                     android.util.Log.e("SupplierDelete", "Error", e)
+                                    deleteDialog = false
+                                    noticeDialog = "Unable to Delete Supplier" to
+                                        "This supplier may be linked to existing batches, reorders, or claims. Deactivate it instead."
                                 }
                             }
                         }
@@ -324,6 +378,36 @@ fun SupplierScreen(
                         onClick = { toggleDialog = false }
                     ) {
                         Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        noticeDialog?.let { (title, message) ->
+            AlertDialog(
+                onDismissRequest = { noticeDialog = null },
+                containerColor = White,
+                title = {
+                    Text(
+                        text = title,
+                        color = Ink
+                    )
+                },
+                text = {
+                    Text(
+                        text = message,
+                        color = Muted
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Blue,
+                            contentColor = White
+                        ),
+                        onClick = { noticeDialog = null }
+                    ) {
+                        Text("OK")
                     }
                 }
             )

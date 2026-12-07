@@ -39,6 +39,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.csiss.inventory.data.AlertRepository
+import com.csiss.inventory.data.ClaimRepository
+import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.data.SystemAlertRow
 import com.csiss.inventory.ui.auth.CsissAuthGate
 import com.csiss.inventory.ui.components.BootstrapExclamationSquare
@@ -56,12 +58,15 @@ import com.csiss.inventory.ui.notification.AlertNotificationHelper
 import com.csiss.inventory.ui.notification.NotificationScreen
 import com.csiss.inventory.ui.profile.ProfileScreen
 import com.csiss.inventory.ui.reorder.ReorderScreen
+import com.csiss.inventory.ui.reorder.SupplierReorderScreen
 import com.csiss.inventory.ui.report.ReportScreen
 import com.csiss.inventory.ui.stock.StockScreen
 import com.csiss.inventory.ui.supplier.SupplierScreen
 import com.csiss.inventory.ui.temperature.TemperatureScreen
 import com.csiss.inventory.ui.user.UserManagementScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 
 sealed class Screen(val route: String) {
@@ -93,8 +98,26 @@ class MainActivity : ComponentActivity() {
                 CsissAuthGate { currentUser, onLogout ->
                     val context = LocalContext.current
                     val alertRepository = remember { AlertRepository() }
+                    val isSupplier = currentUser.role == "SUPPLIER"
+                    val supplierRoutes = remember {
+                        setOf(Screen.Reorder.route, Screen.Claims.route, Screen.Profile.route)
+                    }
 
-                    val initialRoute = remember { lastRoute }
+                    val initialRoute = remember(currentUser.userId, isSupplier) {
+                        if (isSupplier && lastRoute !in supplierRoutes) {
+                            Screen.Reorder.route
+                        } else if (!isSupplier && lastRoute !in setOf(
+                                Screen.Stock.route, Screen.Inventory.route, Screen.Temperature.route,
+                                Screen.Alerts.route, Screen.Profile.route, Screen.Supplier.route,
+                                Screen.UserManagement.route, Screen.Reorder.route, Screen.Reports.route,
+                                Screen.Claims.route
+                            )
+                        ) {
+                            Screen.Stock.route
+                        } else {
+                            lastRoute
+                        }
+                    }
                     val navController = rememberNavController()
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentRoute = navBackStackEntry?.destination?.route
@@ -102,6 +125,15 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(currentRoute) {
                         if (currentRoute != null) {
                             lastRoute = currentRoute
+                        }
+                    }
+
+                    LaunchedEffect(isSupplier, currentRoute) {
+                        if (isSupplier && currentRoute != null && currentRoute !in supplierRoutes) {
+                            navController.navigate(Screen.Reorder.route) {
+                                popUpTo(0) { inclusive = true }
+                                launchSingleTop = true
+                            }
                         }
                     }
 
@@ -113,6 +145,8 @@ class MainActivity : ComponentActivity() {
                     var alertsFilter by remember { mutableIntStateOf(0) }
                     var openAlerts by remember { mutableStateOf<List<SystemAlertRow>>(emptyList()) }
                     var openAlertCount by remember { mutableIntStateOf(0) }
+                    val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
+                    var pendingClaimCount by remember { mutableIntStateOf(0) }
                     var showStartupAlertPopup by remember { mutableStateOf(false) }
                     var hasShownPopupForSession by remember(currentUser.fullName) {
                         mutableStateOf(false)
@@ -127,24 +161,44 @@ class MainActivity : ComponentActivity() {
                     ) { _ -> }
 
                     LaunchedEffect(Unit) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (!isSupplier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
 
-                    // Background check when user logs in or switches tabs
-                    LaunchedEffect(currentUser.fullName, currentRoute) {
-                        runCatching {
-                            val allAlerts = alertRepository.loadAndSyncAlerts()
-                            val activeList = allAlerts.filter { !it.isResolved }
-                            openAlerts = activeList
-                            openAlertCount = activeList.size
+                    // Background check when internal staff/admin logs in or switches tabs
+                    LaunchedEffect(currentUser.fullName, isSupplier, currentRoute) {
+                        if (isSupplier) {
+                            openAlerts = emptyList()
+                            openAlertCount = 0
+                            showStartupAlertPopup = false
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    claimRepository.claims().count { it.status == "PENDING" }
+                                }.onSuccess { count ->
+                                    withContext(Dispatchers.Main) {
+                                        pendingClaimCount = count
+                                    }
+                                }
+                            }
+                            return@LaunchedEffect
+                        }
+                        pendingClaimCount = 0
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val allAlerts = alertRepository.loadAndSyncAlerts()
+                                val activeList = allAlerts.filter { !it.isResolved }
+                                withContext(Dispatchers.Main) {
+                                    openAlerts = activeList
+                                    openAlertCount = activeList.size
 
-                            if (activeList.isNotEmpty()) {
-                                AlertNotificationHelper.showSystemPopupIfNeeded(context, activeList)
-                                if (!hasShownPopupForSession) {
-                                    showStartupAlertPopup = true
-                                    hasShownPopupForSession = true
+                                    if (activeList.isNotEmpty()) {
+                                        AlertNotificationHelper.showSystemPopupIfNeeded(context, activeList)
+                                        if (!hasShownPopupForSession) {
+                                            showStartupAlertPopup = true
+                                            hasShownPopupForSession = true
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -277,84 +331,148 @@ class MainActivity : ComponentActivity() {
                                 NavigationBar(
                                     containerColor = Color.White
                                 ) {
-                                    NavigationBarItem(
-                                        selected = currentRoute == Screen.Stock.route,
-                                        onClick = {
-                                            navController.navigate(Screen.Stock.route) {
-                                                popUpTo(navController.graph.startDestinationId)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = {
-                                            Icon(
-                                                imageVector = FluentuiSystemIconsBox,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        label = { BottomNavLabel("Stock") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = currentRoute == Screen.Inventory.route,
-                                        onClick = {
-                                            navController.navigate(Screen.Inventory.route) {
-                                                popUpTo(navController.graph.startDestinationId)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = {
-                                            Icon(
-                                                imageVector = MaterialIconsInventory,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        label = { BottomNavLabel("Inventory") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = currentRoute == Screen.Temperature.route,
-                                        onClick = {
-                                            navController.navigate(Screen.Temperature.route) {
-                                                popUpTo(navController.graph.startDestinationId)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = {
-                                            Icon(
-                                                imageVector = FluentuiSystemIconsTemperature,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        label = { BottomNavLabel("Temp") }
-                                    )
-                                    NavigationBarItem(
-                                        selected = currentRoute == Screen.Alerts.route,
-                                        onClick = {
-                                            alertsFilter = 0
-                                            navController.navigate(Screen.Alerts.route) {
-                                                popUpTo(navController.graph.startDestinationId)
-                                                launchSingleTop = true
-                                            }
-                                        },
-                                        icon = {
-                                            BadgedBox(
-                                                badge = {
-                                                    if (openAlertCount > 0) {
-                                                        Badge(
-                                                            containerColor = Color(0xFFE45465),
-                                                            contentColor = Color.White
-                                                        ) {
-                                                            Text("$openAlertCount")
-                                                        }
-                                                    }
+                                    if (isSupplier) {
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Reorder.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Reorder.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
                                                 }
-                                            ) {
+                                            },
+                                            icon = {
                                                 Icon(
-                                                    imageVector = FluentuiSystemIconsAlert,
+                                                    imageVector = FluentuiSystemIconsClipboardBulletListRtl,
                                                     contentDescription = null
                                                 )
-                                            }
-                                        },
-                                        label = { BottomNavLabel("Alerts") }
-                                    )
+                                            },
+                                            label = { BottomNavLabel("Reorders") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Claims.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Claims.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (pendingClaimCount > 0) {
+                                                            Badge(
+                                                                containerColor = Color(0xFFE45465),
+                                                                contentColor = Color.White
+                                                            ) {
+                                                                Text("$pendingClaimCount")
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = BootstrapExclamationSquare,
+                                                        contentDescription = null
+                                                    )
+                                                }
+                                            },
+                                            label = { BottomNavLabel("Claims") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Profile.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Profile.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = FluentuiSystemIconsPerson,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { BottomNavLabel("Profile") }
+                                        )
+                                    } else {
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Stock.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Stock.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = FluentuiSystemIconsBox,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { BottomNavLabel("Stock") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Inventory.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Inventory.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = MaterialIconsInventory,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { BottomNavLabel("Inventory") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Temperature.route,
+                                            onClick = {
+                                                navController.navigate(Screen.Temperature.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                Icon(
+                                                    imageVector = FluentuiSystemIconsTemperature,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { BottomNavLabel("Temp") }
+                                        )
+                                        NavigationBarItem(
+                                            selected = currentRoute == Screen.Alerts.route,
+                                            onClick = {
+                                                alertsFilter = 0
+                                                navController.navigate(Screen.Alerts.route) {
+                                                    popUpTo(navController.graph.startDestinationId)
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            icon = {
+                                                BadgedBox(
+                                                    badge = {
+                                                        if (openAlertCount > 0) {
+                                                            Badge(
+                                                                containerColor = Color(0xFFE45465),
+                                                                contentColor = Color.White
+                                                            ) {
+                                                                Text("$openAlertCount")
+                                                            }
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = FluentuiSystemIconsAlert,
+                                                        contentDescription = null
+                                                    )
+                                                }
+                                            },
+                                            label = { BottomNavLabel("Alerts") }
+                                        )
+                                    }
                                 }
                             }
                         ) { innerPadding ->
@@ -411,14 +529,17 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 composable(Screen.Supplier.route) {
-                                    SupplierScreen(
-                                        onHome = { navController.navigate(Screen.Stock.route) },
-                                        onAlerts = {
-                                            alertsFilter = 0
-                                            navController.navigate(Screen.Alerts.route)
-                                        },
-                                        onProfile = { navController.navigate(Screen.Profile.route) }
-                                    )
+                                    if (!isSupplier) {
+                                        SupplierScreen(
+                                            userRole = currentUser.role,
+                                            onHome = { navController.navigate(Screen.Stock.route) },
+                                            onAlerts = {
+                                                alertsFilter = 0
+                                                navController.navigate(Screen.Alerts.route)
+                                            },
+                                            onProfile = { navController.navigate(Screen.Profile.route) }
+                                        )
+                                    }
                                 }
                                 composable(Screen.UserManagement.route) {
                                     if (currentUser.role == "ADMIN") {
@@ -428,10 +549,18 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 composable(Screen.Reorder.route) {
-                                    ReorderScreen()
+                                    if (isSupplier) {
+                                        SupplierReorderScreen()
+                                    } else {
+                                        ReorderScreen()
+                                    }
                                 }
                                 composable(Screen.Claims.route) {
-                                    ClaimScreen(modifier = Modifier.fillMaxSize())
+                                    ClaimScreen(
+                                        modifier = Modifier.fillMaxSize(),
+                                        isSupplierRole = isSupplier,
+                                        onPendingCountChanged = { pendingClaimCount = it }
+                                    )
                                 }
                                 composable(Screen.Reports.route) {
                                     ReportScreen()
@@ -593,7 +722,12 @@ private fun CompactManagementDrawer(
     val dangerText = Color(0xFFC81E32)
 
     val initial = userName.trim().take(1).uppercase().ifBlank { "U" }
-    val roleLabel = if (role == "ADMIN") "Administrator" else "Staff"
+    val isSupplier = role == "SUPPLIER"
+    val roleLabel = when (role) {
+        "ADMIN" -> "Administrator"
+        "SUPPLIER" -> "Supplier"
+        else -> "Staff"
+    }
 
     ModalDrawerSheet(
         modifier = Modifier.width(288.dp),
@@ -616,7 +750,7 @@ private fun CompactManagementDrawer(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Cold storage",
+                    text = if (isSupplier) "Supplier portal" else "Cold storage",
                     color = slate,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Normal
@@ -686,48 +820,66 @@ private fun CompactManagementDrawer(
                     .padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                DrawerSectionTitle("Management")
-
-                DrawerMenuItem(
-                    label = "Supplier Management",
-                    icon = FluentuiSystemIconsSupplier,
-                    selected = supplierSelected,
-                    onClick = onSupplierClick
-                )
-
-                DrawerMenuItem(
-                    label = "Reorder Management",
-                    icon = FluentuiSystemIconsClipboardBulletListRtl,
-                    selected = reorderSelected,
-                    onClick = onReorderClick
-                )
-
-                DrawerMenuItem(
-                    label = "Reports",
-                    icon = VscodeCodiconsGraphLine,
-                    selected = reportsSelected,
-                    onClick = onReportsClick
-                )
-
-                DrawerMenuItem(
-                    label = "Supplier Claims",
-                    icon = BootstrapExclamationSquare,
-                    selected = claimsSelected,
-                    onClick = onClaimsClick
-                )
-
-                if (role == "ADMIN") {
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(color = divider)
-                    Spacer(Modifier.height(4.dp))
-                    DrawerSectionTitle("Administration")
+                if (isSupplier) {
+                    DrawerSectionTitle("Supplier Portal")
 
                     DrawerMenuItem(
-                        label = "User Management",
-                        icon = HeroiconsUserGroup,
-                        selected = userSelected,
-                        onClick = onUserClick
+                        label = "Reorder Requests",
+                        icon = FluentuiSystemIconsClipboardBulletListRtl,
+                        selected = reorderSelected,
+                        onClick = onReorderClick
                     )
+
+                    DrawerMenuItem(
+                        label = "Supplier Claims",
+                        icon = BootstrapExclamationSquare,
+                        selected = claimsSelected,
+                        onClick = onClaimsClick
+                    )
+                } else {
+                    DrawerSectionTitle("Management")
+
+                    DrawerMenuItem(
+                        label = "Supplier Management",
+                        icon = FluentuiSystemIconsSupplier,
+                        selected = supplierSelected,
+                        onClick = onSupplierClick
+                    )
+
+                    DrawerMenuItem(
+                        label = "Reorder Management",
+                        icon = FluentuiSystemIconsClipboardBulletListRtl,
+                        selected = reorderSelected,
+                        onClick = onReorderClick
+                    )
+
+                    DrawerMenuItem(
+                        label = "Reports",
+                        icon = VscodeCodiconsGraphLine,
+                        selected = reportsSelected,
+                        onClick = onReportsClick
+                    )
+
+                    DrawerMenuItem(
+                        label = "Supplier Claims",
+                        icon = BootstrapExclamationSquare,
+                        selected = claimsSelected,
+                        onClick = onClaimsClick
+                    )
+
+                    if (role == "ADMIN") {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = divider)
+                        Spacer(Modifier.height(4.dp))
+                        DrawerSectionTitle("Administration")
+
+                        DrawerMenuItem(
+                            label = "User Management",
+                            icon = HeroiconsUserGroup,
+                            selected = userSelected,
+                            onClick = onUserClick
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(8.dp))

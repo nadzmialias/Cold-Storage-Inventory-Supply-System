@@ -81,7 +81,7 @@ fun CsissAuthGate(
                     if (
                         user != null &&
                         user.status == "ACTIVE" &&
-                        user.role in listOf("ADMIN", "STAFF")
+                        user.role in listOf("ADMIN", "STAFF", "SUPPLIER")
                     ) {
                         profile = user
                     } else {

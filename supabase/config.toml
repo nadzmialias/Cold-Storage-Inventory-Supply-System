@@ -422,3 +422,6 @@ verify_jwt = false
 
 [functions.manage-users]
 verify_jwt = true
+
+[functions.invite-supplier]
+verify_jwt = false
