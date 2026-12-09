@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun SupplierDetails(
     supplier: Supplier,
+    isAdmin: Boolean,
     back: () -> Unit,
     edit: () -> Unit,
     toggleActive: () -> Unit,
@@ -26,16 +27,15 @@ internal fun SupplierDetails(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Back Button & Screen Title
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(
                     onClick = back,
-                    contentPadding = PaddingValues(0.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                 ) {
                     Text("‹ Back", color = Ink, fontSize = 14.sp)
                 }
-                Spacer(Modifier.height(4.dp))
                 Text(
                     text = "Supplier Details",
                     color = Ink,
@@ -45,7 +45,6 @@ internal fun SupplierDetails(
             }
         }
 
-        // Hero Card
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -59,12 +58,11 @@ internal fun SupplierDetails(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Initials Avatar
                     Box(
                         modifier = Modifier
                             .size(68.dp)
                             .background(
-                                if (supplier.isActive) Color(0xFF3B82F6) else Color(0xFF9CA3AF),
+                                supplierAvatarColor(supplier),
                                 RoundedCornerShape(18.dp)
                             ),
                         contentAlignment = Alignment.Center
@@ -77,7 +75,6 @@ internal fun SupplierDetails(
                         )
                     }
 
-                    // Company Name
                     Text(
                         text = supplier.name,
                         color = Ink,
@@ -85,7 +82,6 @@ internal fun SupplierDetails(
                         fontSize = 18.sp
                     )
 
-                    // Status Badge
                     Text(
                         text = if (supplier.isActive) "Active" else "Inactive",
                         color = if (supplier.isActive) Green else GrayBadge,
@@ -102,7 +98,6 @@ internal fun SupplierDetails(
             }
         }
 
-        // Info Card
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -129,27 +124,42 @@ internal fun SupplierDetails(
             }
         }
 
-        // Action Buttons
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Edit Button
-                PrimaryButton(
-                    label = "Edit",
-                    onClick = edit
-                )
+        if (isAdmin) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PrimaryButton(
+                        label = "Edit",
+                        onClick = edit
+                    )
 
-                // Set as Inactive / Active Button
-                PrimaryButton(
-                    label = if (supplier.isActive) "Set as Inactive" else "Set as Active",
-                    onClick = toggleActive,
-                    textColor = if (supplier.isActive) Yellow else Color(0xFF34D399)
-                )
+                    PrimaryButton(
+                        label = if (supplier.isActive) "Set as Inactive" else "Set as Active",
+                        onClick = toggleActive,
+                        textColor = if (supplier.isActive) Yellow else Color(0xFF34D399)
+                    )
 
-                // Delete Button
-                OutlinedDeleteButton(
-                    label = "Delete",
-                    onClick = delete
-                )
+                    OutlinedDeleteButton(
+                        label = "Delete",
+                        onClick = delete
+                    )
+                }
+            }
+        } else {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFE7EFF9),
+                    border = BorderStroke(1.dp, Line),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Supplier records are view-only for staff accounts. Contact an administrator to edit or change supplier status.",
+                        color = Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
             }
         }
     }
@@ -161,7 +171,7 @@ private fun DetailSection(label: String, value: String) {
         Text(
             text = label,
             color = Muted,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 0.5.sp
         )
@@ -169,8 +179,8 @@ private fun DetailSection(label: String, value: String) {
             text = value,
             color = Ink,
             fontWeight = FontWeight.Medium,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
+            fontSize = 14.sp,
+            lineHeight = 20.sp
         )
     }
 }

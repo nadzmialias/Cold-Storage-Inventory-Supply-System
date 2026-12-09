@@ -2,7 +2,6 @@ package com.csiss.inventory.ui.supplier
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -11,8 +10,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -41,31 +42,23 @@ private val CardColors = listOf(
     Color(0xFF6366F1)
 )
 
+internal fun supplierAvatarColor(supplier: Supplier): Color {
+    if (!supplier.isActive) return Color(0xFF9CA3AF)
+    val index = ((supplier.id % CardColors.size) + CardColors.size).toInt() % CardColors.size
+    return CardColors[index]
+}
+
 @Composable
 internal fun SupplierCard(
     supplier: Supplier,
-    index: Int,
     onClick: (() -> Unit)? = null
 ) {
-    val modifier = Modifier.fillMaxWidth()
-    val avatarColor = if (!supplier.isActive) {
-        Color(0xFF9CA3AF)
-    } else {
-        CardColors[index % CardColors.size]
-    }
-
-    Surface(
-        modifier = if (onClick == null) modifier else modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = White,
-        shadowElevation = 0.dp,
-        border = BorderStroke(1.dp, Color(0xFFE5E7EB))
-    ) {
+    val avatarColor = supplierAvatarColor(supplier)
+    val cardContent: @Composable () -> Unit = {
         Row(
             modifier = Modifier.padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Squircle Initials Avatar
             Box(
                 modifier = Modifier
                     .size(56.dp)
@@ -82,30 +75,33 @@ internal fun SupplierCard(
 
             Spacer(Modifier.width(12.dp))
 
-            // Details
             Column(Modifier.weight(1f)) {
                 Text(
                     text = supplier.name,
                     color = Ink,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = supplier.contactPerson.ifBlank { "General Contact" },
                     color = Muted,
-                    fontSize = 11.sp,
-                    maxLines = 1
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = supplier.phone.ifBlank { "No phone number" },
                     color = Muted,
-                    fontSize = 11.sp,
-                    maxLines = 1
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // Status Badge
+            Spacer(Modifier.width(8.dp))
+
             Text(
                 text = if (supplier.isActive) "Active" else "Inactive",
                 color = if (supplier.isActive) Green else GrayBadge,
@@ -124,10 +120,32 @@ internal fun SupplierCard(
                     text = " ›",
                     color = Color(0xFF34B9DB),
                     fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
         }
+    }
+
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = White,
+            shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, Color(0xFFE5E7EB)),
+            content = cardContent
+        )
+    } else {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = White,
+            shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, Color(0xFFE5E7EB)),
+            content = cardContent
+        )
     }
 }
 
@@ -141,12 +159,14 @@ internal fun SupplierField(
     isError: Boolean = false,
     errorMessage: String = "",
     singleLine: Boolean = true,
-    minLines: Int = 1
+    minLines: Int = 1,
+    enabled: Boolean = true
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         OutlinedTextField(
             value = value,
             onValueChange = onChange,
+            enabled = enabled,
             label = { Text(label) },
             placeholder = if (placeholder.isEmpty()) null else { { Text(placeholder) } },
             keyboardOptions = KeyboardOptions(keyboardType = keyboard),
@@ -158,12 +178,16 @@ internal fun SupplierField(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = White,
                 unfocusedContainerColor = White,
+                disabledContainerColor = Color(0xFFF8FAFC),
                 unfocusedBorderColor = Line,
                 focusedBorderColor = Blue,
+                disabledBorderColor = Line,
                 focusedTextColor = Ink,
                 unfocusedTextColor = Ink,
+                disabledTextColor = Muted,
                 focusedLabelColor = Blue,
                 unfocusedLabelColor = Muted,
+                disabledLabelColor = Muted,
                 errorBorderColor = Red
             )
         )
@@ -171,7 +195,7 @@ internal fun SupplierField(
             Text(
                 text = errorMessage,
                 color = Red,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 modifier = Modifier.padding(start = 8.dp)
             )
         }
@@ -182,14 +206,17 @@ internal fun SupplierField(
 internal fun SupplierScreenTitle(
     title: String,
     caption: String,
-    back: () -> Unit
+    back: () -> Unit,
+    enabled: Boolean = true
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(
             onClick = back,
-            contentPadding = PaddingValues(0.dp)
+            enabled = enabled,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
         ) {
-            Text("‹ Back", color = Blue, fontSize = 14.sp)
+            Text("‹ Back", color = if (enabled) Blue else Muted, fontSize = 14.sp)
         }
         Text(
             text = title,
@@ -200,7 +227,7 @@ internal fun SupplierScreenTitle(
         Text(
             text = caption,
             color = Muted,
-            fontSize = 12.sp
+            fontSize = 13.sp
         )
     }
 }
@@ -209,50 +236,69 @@ internal fun SupplierScreenTitle(
 internal fun PrimaryButton(
     label: String,
     onClick: () -> Unit,
-    textColor: Color = White
+    textColor: Color = White,
+    enabled: Boolean = true,
+    loading: Boolean = false
 ) {
     Button(
         onClick = onClick,
+        enabled = enabled && !loading,
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = Blue,
-            contentColor = textColor
+            contentColor = textColor,
+            disabledContainerColor = Blue.copy(alpha = 0.55f),
+            disabledContentColor = textColor.copy(alpha = 0.85f)
         ),
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp)
     ) {
-        Text(
-            text = label,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            color = textColor
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = textColor
+                )
+            }
+            Text(
+                text = label,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = textColor
+            )
+        }
     }
 }
 
 @Composable
 internal fun OutlinedDeleteButton(
     label: String = "Delete",
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    enabled: Boolean = true
 ) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
             .height(50.dp),
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, RedBorder),
+        border = BorderStroke(1.dp, if (enabled) RedBorder else Line),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = Color.Transparent,
-            contentColor = Red
+            contentColor = Red,
+            disabledContentColor = Muted
         )
     ) {
         Text(
             text = label,
             fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            color = Red
+            fontSize = 14.sp
         )
     }
 }

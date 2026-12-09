@@ -2,13 +2,18 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const url = Deno.env.get("SUPABASE_URL") ?? "";
 
-const secretKeys = JSON.parse(
-  Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}"
-);
-
-const secretKey =
-  secretKeys["default"] ??
-  Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+function getSecretKey(): string | undefined {
+  try {
+    const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, string>;
+      if (parsed["default"]) return parsed["default"];
+    }
+  } catch (err) {
+    console.error("Invalid SUPABASE_SECRET_KEYS JSON:", err);
+  }
+  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+}
 
 const reply = (message: string, status: number) =>
   Response.json({ message }, { status });
@@ -18,6 +23,7 @@ Deno.serve(async (req) => {
     return reply("Method not allowed.", 405);
   }
 
+  const secretKey = getSecretKey();
   if (!url || !secretKey) {
     return reply("Server configuration error.", 500);
   }
@@ -30,7 +36,9 @@ Deno.serve(async (req) => {
     return reply("Authentication required.", 401);
   }
 
-  const admin = createClient(url, secretKey);
+  const admin = createClient(url, secretKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
 
   try {
     // Verify the actual authenticated user.
@@ -84,11 +92,10 @@ Deno.serve(async (req) => {
       if (error) throw error;
 
       // Get email addresses from Supabase Auth.
-      // Suitable for this project's small user population.
       const { data: authUsers, error: listError } =
         await admin.auth.admin.listUsers({
           page: 1,
-          perPage: 1000
+          perPage: 1000,
         });
 
       if (listError) throw listError;
@@ -96,15 +103,15 @@ Deno.serve(async (req) => {
       const emails = new Map(
         authUsers.users.map((u) => [
           u.id,
-          u.email ?? ""
+          u.email ?? "",
         ])
       );
 
       return Response.json({
         users: (profiles ?? []).map((p) => ({
           ...p,
-          email: emails.get(p.user_id) ?? ""
-        }))
+          email: emails.get(p.user_id) ?? "",
+        })),
       });
     }
 
@@ -126,7 +133,7 @@ Deno.serve(async (req) => {
       if (!/^[A-Za-z0-9._-]{3,40}$/.test(username)) {
         return reply(
           "Username must contain 3 to 40 characters. " +
-          "Only letters, numbers, dots, underscores and hyphens are allowed.",
+            "Only letters, numbers, dots, underscores and hyphens are allowed.",
           400
         );
       }
@@ -145,16 +152,31 @@ Deno.serve(async (req) => {
         );
       }
 
+      // Check duplicate username BEFORE sending an invitation email.
+      const { data: existingUsername } = await admin
+        .from("users")
+        .select("user_id")
+        .eq("username", username)
+        .maybeSingle();
+
+      if (existingUsername) {
+        return reply(
+          "This username is already taken. Please choose another username.",
+          409
+        );
+      }
+
       const { data: invited, error: inviteError } =
         await admin.auth.admin.inviteUserByEmail(email, {
-          redirectTo: "com.csiss.inventory://auth/callback"
+          redirectTo: "com.csiss.inventory://auth/callback",
         });
 
       if (inviteError || !invited.user) {
-        return reply(
-          inviteError?.message ?? "Unable to invite user.",
-          400
-        );
+        const lower = (inviteError?.message ?? "").toLowerCase();
+        if (lower.includes("already") || lower.includes("exists")) {
+          return reply("An account with this email already exists.", 409);
+        }
+        return reply("Unable to send invitation email.", 400);
       }
 
       const { error: insertError } = await admin
@@ -164,12 +186,12 @@ Deno.serve(async (req) => {
           username,
           full_name: fullName,
           role,
-          status: "ACTIVE"
+          status: "ACTIVE",
         });
 
       if (insertError) {
-        // Avoid leaving an Auth account without a profile.
-        await admin.auth.admin.deleteUser(invited.user.id);
+        const { error: delErr } = await admin.auth.admin.deleteUser(invited.user.id);
+        if (delErr) console.error("Rollback deleteUser failed:", delErr);
 
         return reply(
           "Could not create the user profile. Check the username.",
@@ -178,7 +200,7 @@ Deno.serve(async (req) => {
       }
 
       return Response.json({
-        message: "Invitation sent successfully."
+        message: "Invitation sent successfully.",
       });
     }
 
@@ -187,7 +209,6 @@ Deno.serve(async (req) => {
     }
 
     // Do not allow an administrator to modify themselves
-    // through the User Management module.
     if (userId === actorId) {
       return reply(
         "You cannot modify your own account here.",
@@ -198,7 +219,7 @@ Deno.serve(async (req) => {
     const { data: target, error: targetError } =
       await admin
         .from("users")
-        .select("role,status")
+        .select("role,status,supplier_id")
         .eq("user_id", userId)
         .single();
 
@@ -211,7 +232,7 @@ Deno.serve(async (req) => {
         .from("users")
         .select("user_id", {
           count: "exact",
-          head: true
+          head: true,
         })
         .eq("role", "ADMIN")
         .eq("status", "ACTIVE");
@@ -223,6 +244,13 @@ Deno.serve(async (req) => {
 
     // UPDATE USER
     if (action === "update") {
+      if (target.role === "SUPPLIER") {
+        return reply(
+          "Supplier profiles are managed in Supplier Management.",
+          400
+        );
+      }
+
       if (
         fullName.length < 2 ||
         fullName.length > 100 ||
@@ -236,7 +264,7 @@ Deno.serve(async (req) => {
         target.role === "ADMIN" &&
         target.status === "ACTIVE" &&
         role !== "ADMIN" &&
-        await isLastActiveAdmin()
+        (await isLastActiveAdmin())
       ) {
         return reply(
           "At least one active Administrator is required.",
@@ -249,7 +277,7 @@ Deno.serve(async (req) => {
         .update({
           full_name: fullName,
           username,
-          role
+          role,
         })
         .eq("user_id", userId);
 
@@ -258,11 +286,11 @@ Deno.serve(async (req) => {
       }
 
       return Response.json({
-        message: "User updated successfully."
+        message: "User updated successfully.",
       });
     }
 
-    // ACTIVATE OR DEACTIVATE
+    // ACTIVATE OR DEACTIVATE (+ sync Supabase Auth ban & supplier status)
     if (action === "status") {
       const status = String(body.status ?? "");
 
@@ -274,7 +302,7 @@ Deno.serve(async (req) => {
         target.role === "ADMIN" &&
         target.status === "ACTIVE" &&
         status === "INACTIVE" &&
-        await isLastActiveAdmin()
+        (await isLastActiveAdmin())
       ) {
         return reply(
           "Cannot deactivate the last active Administrator.",
@@ -291,8 +319,29 @@ Deno.serve(async (req) => {
         return reply("Unable to change user status.", 400);
       }
 
+      const isActive = status === "ACTIVE";
+      const { error: banErr } = await admin.auth.admin.updateUserById(userId, {
+        ban_duration: isActive ? "none" : "876000h",
+      });
+      if (banErr) {
+        console.error("Failed to sync auth ban state:", banErr);
+      }
+
+      if (target.role === "SUPPLIER") {
+        if (target.supplier_id) {
+          await admin
+            .from("suppliers")
+            .update({ is_active: isActive })
+            .eq("supplier_id", target.supplier_id);
+        }
+        await admin
+          .from("suppliers")
+          .update({ is_active: isActive })
+          .eq("user_id", userId);
+      }
+
       return Response.json({
-        message: "Status updated successfully."
+        message: "Status updated successfully.",
       });
     }
 

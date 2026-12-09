@@ -1,21 +1,30 @@
 package com.csiss.inventory.ui.supplier
 
 import android.util.Patterns
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+private val SupplierUsernameRegex = Regex("^[A-Za-z0-9._-]{3,40}$")
+private val SupplierPhoneCharsRegex = Regex("^[+0-9()\\-\\s]+$")
 
 @Composable
 internal fun SupplierForm(
     supplier: Supplier?,
     isSaving: Boolean = false,
+    serverError: String? = null,
+    onClearServerError: () -> Unit = {},
     back: () -> Unit,
     save: (String, String, String, String, String, String) -> Unit,
     delete: (() -> Unit)? = null
@@ -28,6 +37,7 @@ internal fun SupplierForm(
     var address by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.address.orEmpty()) }
 
     var nameError by rememberSaveable { mutableStateOf("") }
+    var contactPersonError by rememberSaveable { mutableStateOf("") }
     var usernameError by rememberSaveable { mutableStateOf("") }
     var phoneError by rememberSaveable { mutableStateOf("") }
     var emailError by rememberSaveable { mutableStateOf("") }
@@ -38,7 +48,6 @@ internal fun SupplierForm(
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Screen Title
         item {
             SupplierScreenTitle(
                 title = if (isEdit) "Edit supplier" else "Add supplier",
@@ -47,34 +56,60 @@ internal fun SupplierForm(
                 } else {
                     "Complete the details below. An invitation will be sent to the representative's email."
                 },
-                back = { if (!isSaving) back() }
+                back = { if (!isSaving) back() },
+                enabled = !isSaving
             )
         }
 
-        // Supplier Company Name *
+        if (!serverError.isNullOrBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFFFF1F2),
+                    border = BorderStroke(1.dp, RedBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = serverError,
+                        color = Red,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
         item {
             SupplierField(
                 value = name,
                 onChange = {
                     name = it
                     nameError = ""
+                    if (serverError != null) onClearServerError()
                 },
                 label = "Supplier company name *",
                 isError = nameError.isNotEmpty(),
-                errorMessage = nameError
+                errorMessage = nameError,
+                enabled = !isSaving
             )
         }
 
-        // Contact Person
         item {
             SupplierField(
                 value = contactPerson,
-                onChange = { contactPerson = it },
-                label = "Contact person"
+                onChange = {
+                    contactPerson = it
+                    contactPersonError = ""
+                    if (serverError != null) onClearServerError()
+                },
+                label = "Contact person",
+                isError = contactPersonError.isNotEmpty(),
+                errorMessage = contactPersonError,
+                enabled = !isSaving
             )
         }
 
-        // Portal Account Username * (new supplier only)
         if (!isEdit) {
             item {
                 SupplierField(
@@ -82,60 +117,66 @@ internal fun SupplierForm(
                     onChange = {
                         username = it
                         usernameError = ""
+                        if (serverError != null) onClearServerError()
                     },
                     label = "Account username * (for supplier login)",
                     isError = usernameError.isNotEmpty(),
-                    errorMessage = usernameError
+                    errorMessage = usernameError,
+                    enabled = !isSaving
                 )
             }
         }
 
-        // Phone Number *
         item {
             SupplierField(
                 value = phone,
                 onChange = {
                     phone = it
                     phoneError = ""
+                    if (serverError != null) onClearServerError()
                 },
-                label = "Phone number * (e.g. 012-3456789)",
+                label = "Phone number * (e.g. 012-3456789 or 03-88881234)",
                 keyboard = KeyboardType.Phone,
                 isError = phoneError.isNotEmpty(),
-                errorMessage = phoneError
+                errorMessage = phoneError,
+                enabled = !isSaving
             )
         }
 
-        // Email Address *
         item {
             SupplierField(
                 value = email,
                 onChange = {
                     email = it
                     emailError = ""
+                    if (serverError != null) onClearServerError()
                 },
                 label = if (isEdit) {
-                    "Email address * (must have @)"
+                    "Email address * (syncs portal login email)"
                 } else {
                     "Representative email * (invitation will be sent)"
                 },
                 keyboard = KeyboardType.Email,
                 isError = emailError.isNotEmpty(),
-                errorMessage = emailError
+                errorMessage = emailError,
+                enabled = !isSaving
             )
         }
 
-        // Address
         item {
             SupplierField(
                 value = address,
-                onChange = { address = it },
+                onChange = {
+                    address = it
+                    if (serverError != null) onClearServerError()
+                },
                 label = "Address",
                 singleLine = false,
-                minLines = 3
+                minLines = 3,
+                enabled = !isSaving
             )
         }
 
-        // Save / Update Button
         item {
             Spacer(Modifier.height(8.dp))
             PrimaryButton(
@@ -145,62 +186,65 @@ internal fun SupplierForm(
                     isEdit -> "Update"
                     else -> "Save & Invite"
                 },
+                enabled = !isSaving,
+                loading = isSaving,
                 onClick = {
                     if (isSaving) return@PrimaryButton
                     var isValid = true
 
-                    // 1. Name validation
-                    if (name.trim().isBlank()) {
+                    val trimmedName = name.trim()
+                    if (trimmedName.isBlank()) {
                         nameError = "Supplier company name is required"
+                        isValid = false
+                    } else if (trimmedName.length > 100) {
+                        nameError = "Company name must be 100 characters or fewer"
                         isValid = false
                     }
 
-                    // 2. Username validation (create only)
+                    val trimmedContact = contactPerson.trim()
+                    if (trimmedContact.length > 100) {
+                        contactPersonError = "Contact person must be 100 characters or fewer"
+                        isValid = false
+                    }
+
                     val trimmedUsername = username.trim()
                     if (!isEdit) {
                         if (trimmedUsername.isBlank()) {
                             usernameError = "Username is required"
                             isValid = false
-                        } else if (trimmedUsername.any { it.isWhitespace() }) {
-                            usernameError = "Username cannot contain spaces"
-                            isValid = false
-                        } else if (trimmedUsername.length < 3 || trimmedUsername.length > 50) {
-                            usernameError = "Username must be 3–50 characters"
+                        } else if (!SupplierUsernameRegex.matches(trimmedUsername)) {
+                            usernameError = "Username must be 3–40 characters (letters, numbers, ., _, -)"
                             isValid = false
                         }
                     }
 
-                    // 3. Phone validation
                     val trimmedPhone = phone.trim()
                     val digits = trimmedPhone.filter { it.isDigit() }
                     if (trimmedPhone.isBlank()) {
                         phoneError = "Phone number is required"
                         isValid = false
-                    } else if (!trimmedPhone.startsWith("01") && !digits.startsWith("01") && !digits.startsWith("601")) {
-                        phoneError = "Phone number must start with 01 (e.g. 012-3456789)"
-                        isValid = false
-                    } else if (digits.length < 9 || digits.length > 12) {
-                        phoneError = "Please enter a valid phone number (e.g. 012-3456789)"
+                    } else if (
+                        trimmedPhone.length > 20 ||
+                        !SupplierPhoneCharsRegex.matches(trimmedPhone) ||
+                        digits.length !in 7..15
+                    ) {
+                        phoneError = "Enter a valid phone number (7–15 digits, e.g. 012-3456789 or 03-88881234)"
                         isValid = false
                     }
 
-                    // 4. Email validation
                     val trimmedEmail = email.trim()
                     if (trimmedEmail.isBlank()) {
                         emailError = "Email address is required"
                         isValid = false
-                    } else if (!trimmedEmail.contains("@")) {
-                        emailError = "Email address must contain '@' (e.g. name@example.com)"
-                        isValid = false
-                    } else if (!Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
+                    } else if (trimmedEmail.length > 100 || !Patterns.EMAIL_ADDRESS.matcher(trimmedEmail).matches()) {
                         emailError = "Please enter a valid email address (e.g. name@example.com)"
                         isValid = false
                     }
 
                     if (isValid) {
                         save(
-                            name.trim(),
-                            contactPerson.trim(),
+                            trimmedName,
+                            trimmedContact,
                             trimmedPhone,
                             trimmedEmail,
                             address.trim(),
@@ -211,22 +255,23 @@ internal fun SupplierForm(
             )
         }
 
-        // Delete button if in edit mode (optional)
         if (isEdit && delete != null) {
             item {
                 OutlinedDeleteButton(
                     label = "Delete",
+                    enabled = !isSaving,
                     onClick = { if (!isSaving) delete() }
                 )
             }
         }
 
-        // Cancel Button
         item {
             TextButton(
                 onClick = { if (!isSaving) back() },
                 enabled = !isSaving,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
             ) {
                 Text(
                     text = "Cancel",
