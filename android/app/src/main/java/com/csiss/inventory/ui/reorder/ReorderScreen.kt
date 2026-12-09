@@ -1,161 +1,259 @@
 package com.csiss.inventory.ui.reorder
 
 import android.app.DatePickerDialog
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.Reorder
-import com.csiss.inventory.data.ReorderHistory
 import com.csiss.inventory.data.ReorderOption
 import com.csiss.inventory.data.ReorderOptions
-import com.csiss.inventory.data.ReorderRepository
-import com.csiss.inventory.data.loadInventoryProducts
-import com.csiss.inventory.ui.inventory.Product
-import com.csiss.inventory.ui.inventory.ProductCard
-import com.csiss.inventory.ui.inventory.StockStatus
-import com.csiss.inventory.ui.inventory.status
+import com.csiss.inventory.data.ReorderReceipt
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import com.csiss.inventory.ui.inventory.ProductCard
+import com.csiss.inventory.ui.inventory.StockStatus
+import com.csiss.inventory.ui.inventory.status
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
 private val Navy = Color(0xFF132945)
 private val Ink = Color(0xFF182B48)
 private val Muted = Color(0xFF506583)
 private val Background = Color(0xFFF1F6FB)
 private val InputBorder = Color(0xFFD8E0EB)
+private val Danger = Color(0xFFC62828)
+private val DangerBg = Color(0xFFFFF1F2)
+private val DangerBorder = Color(0xFFFDA4AF)
+private val AmberBg = Color(0xFFFFFBEB)
+private val AmberText = Color(0xFFB45309)
+private val AmberBorder = Color(0xFFFCD34D)
 private val CardShape = RoundedCornerShape(20.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
+
 private val Finished = setOf("RECEIVED", "REJECTED", "CANCELLED", "ADMIN_REJECTED")
+private val PendingStatuses = setOf("PENDING", "PENDING_APPROVAL")
+private val ProgressStatuses = setOf("ACCEPTED", "PREPARING", "DISPATCHED")
+private val Priorities = listOf("NORMAL", "URGENT")
+private val StaffActiveStatuses = listOf(
+    "PENDING_APPROVAL", "PENDING", "ACCEPTED", "PREPARING", "DISPATCHED", "DELIVERED"
+)
+private val SupplierActiveStatuses = listOf(
+    "PENDING", "ACCEPTED", "PREPARING", "DISPATCHED", "DELIVERED"
+)
+private val StaffFinishedStatuses = listOf("RECEIVED", "REJECTED", "ADMIN_REJECTED", "CANCELLED")
+private val SupplierFinishedStatuses = listOf("RECEIVED", "REJECTED", "CANCELLED")
+
+private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
+private val RequestTimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.ENGLISH)
+private val ReorderDateLabel = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReorderScreen(modifier: Modifier = Modifier) {
-    val repository = remember { ReorderRepository() }
-    val scope = rememberCoroutineScope()
-    var options by remember { mutableStateOf<ReorderOptions?>(null) }
-    var rows by remember { mutableStateOf(emptyList<Reorder>()) }
-    var history by remember { mutableStateOf(emptyList<ReorderHistory>()) }
-    var requesterName by remember { mutableStateOf<String?>(null) }
-    var selectedId by remember { mutableStateOf<Long?>(null) }
-    var inventoryProducts by remember { mutableStateOf<List<Product>?>(null) }
-    var showProducts by remember { mutableStateOf(true) }
-    var productSearch by remember { mutableStateOf("") }
-    var initialProduct by remember { mutableStateOf<ReorderOption?>(null) }
+fun ReorderScreen(
+    modifier: Modifier = Modifier,
+    isSupplierRole: Boolean = false,
+    viewModel: ReorderViewModel = viewModel()
+) {
+    val isPreview = LocalInspectionMode.current
+    val uiState by viewModel.uiState.collectAsState()
+
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.loadIfNeeded()
+        }
+    }
+
+    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showProducts by rememberSaveable(isSupplierRole) { mutableStateOf(!isSupplierRole) }
+    var productSearch by rememberSaveable { mutableStateOf("") }
+    var initialProductId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var historyOnly by rememberSaveable { mutableStateOf(false) }
+    var statusFilter by rememberSaveable(historyOnly) { mutableStateOf<String?>(null) }
+    var priorityFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var dateFrom by rememberSaveable { mutableStateOf("") }
+    var dateTo by rememberSaveable { mutableStateOf("") }
+    var action by rememberSaveable { mutableStateOf<String?>(null) }
+
     val productListState = rememberLazyListState()
     val requestListState = rememberLazyListState()
     val formState = rememberLazyListState()
     val detailsState = rememberLazyListState()
-    var editing by remember { mutableStateOf(false) }
-    var historyOnly by remember { mutableStateOf(false) }
-    var statusFilter by remember(historyOnly) { mutableStateOf<String?>(null) }
-    var priorityFilter by remember { mutableStateOf<String?>(null) }
-    var dateFrom by remember { mutableStateOf("") }
-    var dateTo by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var action by remember { mutableStateOf<String?>(null) }
 
-    suspend fun loadDetails(id: Long) {
-        val events = repository.history(id)
-        val name = if (options?.role in setOf("ADMIN", "STAFF")) {
-            repository.requesterName(id)
-        } else null
-        history = events
-        requesterName = name
+    val data = uiState.options
+    val supplierView = isSupplierRole || uiState.isSupplier
+    val selected = remember(uiState.rows, selectedId) {
+        selectedId?.let { id -> uiState.rows.firstOrNull { it.id == id } }
+    }
+    val initialProduct = remember(data?.products, initialProductId) {
+        initialProductId?.let { id -> data?.products?.firstOrNull { it.id == id } }
     }
 
-    suspend fun reload() {
-        val updatedOptions = repository.options()
-        options = updatedOptions
-        rows = repository.requests()
-        selectedId?.let { loadDetails(it) }
-        inventoryProducts = if (updatedOptions.role in setOf("ADMIN", "STAFF")) {
-            loadInventoryProducts(active = true)
-        } else null
-    }
-
-    fun runTask(work: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        error = null
-
-        scope.launch {
-            try {
-                work()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = failure.message
-                    ?.substringBefore("URL:")
-                    ?.substringBefore("Headers:")
-                    ?.trim()
-                    ?.substringBefore("Code:")
-                    ?.trim()
-                    ?.take(240)
-                    ?: "Couldn't complete the request."
-            } finally {
-                busy = false
+    // Re-fetch details if restored across rotation with selectedId set
+    LaunchedEffect(selectedId, uiState.hasLoaded) {
+        val id = selectedId
+        if (id != null && uiState.hasLoaded) {
+            if (selected == null) {
+                selectedId = null
+                editing = false
+                action = null
+                viewModel.clearDetails()
+            } else if (uiState.detail.reorderId != id) {
+                viewModel.loadDetails(id)
             }
         }
     }
 
-    LaunchedEffect(Unit) {
-        runTask { reload() }
+    // Enforce non-supplier guard on editing state
+    LaunchedEffect(supplierView, editing) {
+        if (supplierView && editing) {
+            editing = false
+            initialProductId = null
+        }
     }
 
-    val selected = rows.firstOrNull { it.id == selectedId }
-    val data = options
-    val supplierView = data?.role == "SUPPLIER"
-    val allowedToEdit = selected != null && data != null && selected.createdBy == data.userId &&
-        when (data.role) {
-            "ADMIN" -> selected.status in setOf("PENDING_APPROVAL", "PENDING")
-            "STAFF" -> selected.status == "PENDING_APPROVAL"
-            else -> false
+    // Handle one-shot ViewModel events (forms/dialogs only close on actual success)
+    LaunchedEffect(uiState.event) {
+        when (val ev = uiState.event) {
+            is ReorderEvent.Saved -> {
+                editing = false
+                initialProductId = null
+                showProducts = false
+                historyOnly = false
+                if (!ev.isNew) {
+                    selectedId = ev.reorderId
+                }
+                viewModel.consumeEvent()
+            }
+            is ReorderEvent.Transitioned -> {
+                action = null
+                viewModel.consumeEvent()
+            }
+            null -> Unit
         }
+    }
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(uiState.message) {
+        uiState.message?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearMessage()
+        }
+    }
+
+    val allowedToEdit = selected != null && uiState.canEditOrCancel(selected)
+    val canPopBack = editing || selected != null || (!supplierView && !showProducts)
+
+    BackHandler(enabled = canPopBack) {
+        if (uiState.isSubmitting) return@BackHandler
+        when {
+            editing -> {
+                editing = false
+                initialProductId = null
+                viewModel.clearFormError()
+            }
+            selected != null -> {
+                selectedId = null
+                action = null
+                viewModel.clearDetails()
+            }
+            !supplierView && !showProducts -> {
+                showProducts = true
+            }
+        }
+    }
 
     val pullToRefreshState = rememberPullToRefreshState()
 
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Navy,
-            onPrimary = Color.White,
-            surface = Color.White,
-            onSurface = Ink
-        )
+    val today = remember { LocalDate.now(MalaysiaZone) }
+    val catalogue = uiState.inventoryProducts.orEmpty()
+    val optionsById = remember(data?.products) {
+        data?.products.orEmpty().filter { it.active }.associateBy { it.id }
+    }
+    val filteredProducts = remember(catalogue, productSearch) {
+        val query = productSearch.trim()
+        if (query.isEmpty()) {
+            catalogue
+        } else {
+            catalogue.filter {
+                it.name.contains(query, ignoreCase = true) ||
+                    it.category.contains(query, ignoreCase = true)
+            }
+        }
+    }
+    val tabRows = remember(uiState.rows, historyOnly) {
+        uiState.rows.filter { (it.status in Finished) == historyOnly }
+    }
+    val from = remember(dateFrom) { parseDate(dateFrom) }
+    val to = remember(dateTo) { parseDate(dateTo) }
+    val validDates = (dateFrom.isBlank() || from != null) &&
+        (dateTo.isBlank() || to != null) &&
+        (from == null || to == null || !from.isAfter(to))
+    val visibleRequests = remember(tabRows, statusFilter, priorityFilter, from, to, validDates, supplierView, historyOnly) {
+        if (!validDates) {
+            emptyList()
+        } else {
+            tabRows.filter { row ->
+                val day = requestInstant(row.createdAt)?.atZone(MalaysiaZone)?.toLocalDate()
+                (statusFilter == null || row.status == statusFilter) &&
+                    (priorityFilter == null || row.priority == priorityFilter) &&
+                    (from == null || (day != null && !day.isBefore(from))) &&
+                    (to == null || (day != null && !day.isAfter(to)))
+            }.sortedWith(
+                compareByDescending<Reorder> { supplierView && !historyOnly && it.priority == "URGENT" }
+                    .thenByDescending { requestInstant(it.createdAt) }
+                    .thenByDescending { it.id }
+            )
+        }
+    }
+    val productsById = remember(data?.products) { data?.products.orEmpty().associateBy { it.id } }
+    val suppliersById = remember(data?.suppliers) { data?.suppliers.orEmpty().associateBy { it.id } }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Background)
     ) {
         PullToRefreshBox(
-            isRefreshing = busy,
+            isRefreshing = uiState.isRefreshing,
             onRefresh = {
-                if (action == null) {
-                    runTask { reload() }
+                if (!isPreview && action == null && !uiState.isSubmitting) {
+                    viewModel.reload(selectedReorderId = selectedId)
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -163,7 +261,7 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
             indicator = {
                 CsissLightRefreshIndicator(
                     state = pullToRefreshState,
-                    isRefreshing = busy,
+                    isRefreshing = uiState.isRefreshing,
                     modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
@@ -175,116 +273,157 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
                     showProducts && !supplierView -> productListState
                     else -> requestListState
                 },
-                modifier = modifier.fillMaxSize().background(Background),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Background),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Text(
+                            text = if (supplierView) "SUPPLIER PORTAL" else "PURCHASING",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = when {
+                                editing && selected == null -> "Create reorder"
+                                editing -> "Edit reorder"
+                                selected != null -> "Reorder details"
+                                supplierView -> "Reorder Requests"
+                                else -> "Reorder Management"
+                            },
+                            color = Ink,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (!isPreview && !uiState.loadError.isNullOrBlank()) {
+                    item {
+                        Surface(
+                            shape = FieldShape,
+                            color = DangerBg,
+                            border = BorderStroke(1.dp, DangerBorder),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = if (supplierView) "SUPPLIER PORTAL" else "PURCHASING",
-                                color = Muted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.sp
-                            )
-                            Text(
-                                text = when {
-                                    editing && selected == null -> "Create reorder"
-                                    editing -> "Edit reorder"
-                                    selected != null -> "Reorder details"
-                                    supplierView -> "Reorder Requests"
-                                    else -> "Reorder Management"
-                                },
-                                color = Ink,
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = uiState.loadError.orEmpty(),
+                                    color = Danger,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { viewModel.reload(selectedReorderId = selectedId) },
+                                    enabled = !uiState.isRefreshing
+                                ) {
+                                    Text("Retry", color = Navy)
+                                }
+                            }
                         }
                     }
                 }
 
-                error?.let { message ->
-                    item { Text(message, color = MaterialTheme.colorScheme.error) }
-                }
-
-                if (data != null && editing) {
+                if (data != null && editing && !supplierView) {
                     item {
                         ReorderForm(
                             request = selected,
                             initialProduct = initialProduct,
                             data = data,
-                            rows = rows,
-                            busy = busy,
+                            rows = uiState.rows,
+                            isSubmitting = uiState.isSubmitting,
+                            serverError = uiState.formError,
+                            onClearServerError = { viewModel.clearFormError() },
                             onBack = {
-                                editing = false
-                                initialProduct = null
+                                if (!uiState.isSubmitting) {
+                                    editing = false
+                                    initialProductId = null
+                                    viewModel.clearFormError()
+                                }
+                            },
+                            onSave = { product, supplier, quantity, priority, reason, expectedDate, reference, notes ->
+                                viewModel.save(
+                                    requestId = selected?.id,
+                                    productId = product,
+                                    supplierId = supplier,
+                                    quantity = quantity,
+                                    priority = priority,
+                                    additionalReason = reason,
+                                    expectedDelivery = expectedDate,
+                                    reference = reference,
+                                    notes = notes
+                                )
                             }
-                        ) { product, supplier, quantity, priority, reason ->
-                            runTask {
-                                repository.save(selected, product, supplier, quantity, priority, reason)
-                                editing = false
-                                initialProduct = null
-                                showProducts = false
-                                historyOnly = false
-                                reload()
-                            }
-                        }
+                        )
                     }
                 } else if (data != null && selected != null) {
                     item {
                         TextButton(
-                            enabled = !busy,
+                            enabled = !uiState.isSubmitting,
                             onClick = {
                                 selectedId = null
-                                requesterName = null
-                                history = emptyList()
-                            }
+                                viewModel.clearDetails()
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
-                            Text("‹ Back to requests")
+                            Text("‹ Back to requests", color = Navy)
                         }
                         ReorderCard {
                             val productName = data.products
                                 .firstOrNull { it.id == selected.productId }?.name
-                                ?: "Unavailable"
+                                ?: "Product #${selected.productId}"
                             val supplierName = data.suppliers
                                 .firstOrNull { it.id == selected.supplierId }?.name
-                                ?: "Unavailable"
+                                ?: "Supplier #${selected.supplierId}"
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("RO-${selected.id}", fontWeight = FontWeight.Bold)
+                                Text("RO-${selected.id}", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Ink)
                                 if (allowedToEdit) {
                                     var menuOpen by remember(selected.id) { mutableStateOf(false) }
                                     Box {
-                                        TextButton(enabled = !busy, onClick = { menuOpen = true }) {
-                                            Text("More actions")
+                                        TextButton(
+                                            enabled = !uiState.isSubmitting,
+                                            onClick = { menuOpen = true },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                        ) {
+                                            Text("More actions", color = Navy)
                                         }
-                                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false }
+                                        ) {
                                             DropdownMenuItem(
                                                 text = { Text("Edit request") },
-                                                enabled = !busy,
+                                                enabled = !uiState.isSubmitting,
                                                 onClick = {
                                                     menuOpen = false
+                                                    viewModel.clearFormError()
                                                     editing = true
                                                 }
                                             )
                                             DropdownMenuItem(
-                                                text = { Text("Cancel request") },
-                                                enabled = !busy,
+                                                text = { Text("Cancel request", color = Danger) },
+                                                enabled = !uiState.isSubmitting,
                                                 onClick = {
                                                     menuOpen = false
+                                                    viewModel.clearActionError()
                                                     action = "CANCELLED"
                                                 }
                                             )
@@ -292,150 +431,231 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
                                     }
                                 }
                             }
-                            Text(statusLabel(selected.status), color = Navy)
-                            PriorityBadge(selected.priority)
-                            Text("Requested  ${requestTime(selected.createdAt)}")
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                StatusPill(selected.status)
+                                PriorityBadge(selected.priority)
+                            }
+
+                            HorizontalDivider(color = Color(0xFFEAEFF5))
+
+                            DetailLine("Requested", requestTime(selected.createdAt))
                             if (!supplierView) {
                                 val role = selected.createdByRole?.let { statusLabel(it) }
+                                val requesterName = uiState.detail.requesterName
                                 val requestedBy = when {
-                                    requesterName != null && role != null -> "$requesterName ($role)"
-                                    requesterName != null -> requesterName
+                                    !requesterName.isNullOrBlank() && role != null -> "$requesterName ($role)"
+                                    !requesterName.isNullOrBlank() -> requesterName
                                     role != null -> role
-                                    else -> "Name unavailable"
+                                    else -> "Unavailable"
                                 }
-                                Text("Requested by  $requestedBy")
+                                DetailLine("Requested by", requestedBy)
                             } else {
-                                selected.createdByRole?.let { Text("Requested by  ${statusLabel(it)}") }
+                                selected.createdByRole?.let { DetailLine("Requested by", statusLabel(it)) }
                             }
-                            Text("Product  $productName")
-                            Text("Supplier  $supplierName")
-                            Text("Quantity  ${quantityLabel(selected, data)}")
-                            Text("Expected delivery  ${selected.date ?: "To be confirmed"}")
+                            DetailLine("Product", productName)
+                            DetailLine("Supplier", supplierName)
+                            DetailLine("Quantity", quantityLabel(selected, data))
+                            DetailLine(
+                                "Expected delivery",
+                                selected.date?.let { formatDateDisplay(it) } ?: "To be confirmed"
+                            )
                             if (selected.reference.isNotBlank()) {
-                                Text("Reference  ${selected.reference}")
+                                DetailLine("Reference", selected.reference)
                             }
                             if (selected.notes.isNotBlank()) {
-                                Text(selected.notes)
+                                DetailLine("Notes", selected.notes)
                             }
                             if (selected.additionalReason.isNotBlank()) {
-                                Text("Additional order reason  ${selected.additionalReason}")
+                                DetailLine("Additional reason", selected.additionalReason)
                             }
-                            selected.receiptId?.let { Text("Stock In movement  #$it") }
+                            selected.receiptId?.let { DetailLine("Stock In movement", "#$it") }
                         }
                     }
 
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             val actions = when {
                                 supplierView -> supplierReorderActions(selected.status)
                                 data.role == "ADMIN" && selected.status == "PENDING_APPROVAL" ->
                                     listOf("APPROVED" to "Approve and send", "ADMIN_REJECTED" to "Reject request")
-
                                 selected.status == "DELIVERED" ->
                                     listOf("RECEIVED" to "Link Stock In receipt")
-
                                 else -> emptyList()
                             }
 
                             actions.forEach { (status, label) ->
-                                if (status == "ADMIN_REJECTED") {
-                                    TextButton(enabled = !busy, onClick = { action = status }) {
-                                        Text(label, color = MaterialTheme.colorScheme.error)
+                                val isReject = status == "ADMIN_REJECTED" || status == "REJECTED"
+                                if (isReject) {
+                                    OutlinedButton(
+                                        enabled = !uiState.isSubmitting,
+                                        onClick = {
+                                            viewModel.clearActionError()
+                                            action = status
+                                        },
+                                        shape = FieldShape,
+                                        border = BorderStroke(1.dp, DangerBorder),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                    ) {
+                                        Text(label, fontWeight = FontWeight.SemiBold)
                                     }
                                 } else {
-                                    ReorderButton(label, !busy) { action = status }
+                                    ReorderButton(label, !uiState.isSubmitting) {
+                                        viewModel.clearActionError()
+                                        action = status
+                                    }
                                 }
                             }
 
-                            Text("Status history", fontWeight = FontWeight.SemiBold)
+                            Text("Status history", fontWeight = FontWeight.SemiBold, color = Ink)
                         }
                     }
 
-                    items(history, key = { it.id }) { event ->
-                        ReorderCard {
-                            Text(statusLabel(event.status), fontWeight = FontWeight.SemiBold)
-                            Text(requestTime(event.changedAt), color = Muted)
-                            if (event.note.isNotBlank()) Text(event.note)
+                    when {
+                        uiState.detail.isLoading -> {
+                            item {
+                                ReorderCard {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Navy
+                                        )
+                                        Text("Loading status history…", color = Muted, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                        !uiState.detail.error.isNullOrBlank() -> {
+                            item {
+                                ReorderCard {
+                                    Text(uiState.detail.error.orEmpty(), color = Danger, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        uiState.detail.history.isEmpty() -> {
+                            item {
+                                ReorderCard {
+                                    Text("No status history recorded yet.", color = Muted, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                        else -> {
+                            items(uiState.detail.history, key = { it.id }) { event ->
+                                ReorderCard {
+                                    Text(statusLabel(event.status), fontWeight = FontWeight.SemiBold, color = Ink)
+                                    Text(requestTime(event.changedAt), color = Muted, fontSize = 12.sp)
+                                    if (event.note.isNotBlank()) {
+                                        Text(event.note, color = Ink, fontSize = 13.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 } else if (data != null && showProducts && !supplierView) {
-                    val today = LocalDate.now(MalaysiaZone)
-                    val catalogue = inventoryProducts.orEmpty()
-                    val optionsById = data.products.filter { it.active }.associateBy { it.id }
-
                     item {
                         SummaryStatsCard(
                             stats = listOf(
                                 SummaryStat(
                                     "NEED RESTOCK",
-                                    inventoryProducts?.count {
-                                        val status = it.status(today)
-                                        status == StockStatus.Low || status == StockStatus.Out
+                                    uiState.inventoryProducts?.count {
+                                        val s = it.status(today)
+                                        s == StockStatus.Low || s == StockStatus.Out
                                     }?.toString() ?: "—",
                                     Color(0xFFFFB7C5)
                                 ),
-                                SummaryStat("PENDING", rows.count { it.status in PendingStatuses }.toString()),
+                                SummaryStat("PENDING", uiState.rows.count { it.status in PendingStatuses }.toString()),
                                 SummaryStat(
                                     "IN PROGRESS",
-                                    rows.count { it.status in ProgressStatuses }.toString(),
+                                    uiState.rows.count { it.status in ProgressStatuses }.toString(),
                                     Color(0xFF9BE8CA)
                                 )
-                            )
+                            ),
+                            showPlaceholders = !uiState.hasLoaded && !isPreview
                         )
                     }
                     item {
-                        ReorderButton("View reorder requests", !busy) { showProducts = false }
+                        ReorderButton("View reorder requests (${uiState.rows.size})", !uiState.isSubmitting) {
+                            showProducts = false
+                        }
                         Spacer(Modifier.height(12.dp))
-                        ReorderField(productSearch, { productSearch = it }, "Search products", !busy)
+                        ReorderField(
+                            value = productSearch,
+                            onChange = { productSearch = it },
+                            label = "Search products",
+                            enabled = !uiState.isSubmitting
+                        )
                     }
-                    val query = productSearch.trim()
-                    val products = catalogue.filter {
-                        it.name.contains(query, ignoreCase = true) || it.category.contains(query, ignoreCase = true)
+
+                    if (uiState.inventoryProducts != null && filteredProducts.isEmpty()) {
+                        item {
+                            ReorderCard {
+                                Text(
+                                    text = if (productSearch.isNotBlank()) {
+                                        "No active products match \"${productSearch.trim()}\"."
+                                    } else {
+                                        "No active products found."
+                                    },
+                                    color = Muted
+                                )
+                            }
+                        }
                     }
-                    if (inventoryProducts != null && products.isEmpty()) {
-                        item { ReorderCard { Text("No active products found.", color = Muted) } }
-                    }
-                    items(products, key = { it.id }) { product ->
+
+                    items(filteredProducts, key = { it.id }) { product ->
                         val option = optionsById[product.id]
                         ProductCard(
                             product = product,
                             today = today,
-                            onClick = if (busy || option == null) null else {
+                            onClick = if (uiState.isSubmitting || option == null) null else {
                                 {
-                                    initialProduct = option
+                                    initialProductId = option.id
+                                    viewModel.clearFormError()
                                     editing = true
                                 }
                             }
                         )
                     }
                 } else if (data != null) {
-                    item { ReorderSummary(rows) }
+                    val activeFilterStatuses = if (supplierView) SupplierActiveStatuses else StaffActiveStatuses
+                    val finishedFilterStatuses = if (supplierView) SupplierFinishedStatuses else StaffFinishedStatuses
+
+                    item {
+                        ReorderSummary(
+                            rows = uiState.rows,
+                            showPlaceholders = !uiState.hasLoaded && !isPreview
+                        )
+                    }
 
                     item {
                         ReorderTabs(
                             historyOnly = historyOnly,
-                            activeCount = rows.count { it.status !in Finished },
-                            historyCount = rows.count { it.status in Finished },
+                            activeCount = uiState.rows.count { it.status !in Finished },
+                            historyCount = uiState.rows.count { it.status in Finished },
                             onSelect = { historyOnly = it }
                         )
                     }
 
                     if (!supplierView) {
                         item {
-                            ReorderButton("Browse products", !busy) { showProducts = true }
+                            ReorderButton("Browse products", !uiState.isSubmitting) {
+                                showProducts = true
+                            }
                         }
                     }
 
-                    val tabRows = rows.filter { (it.status in Finished) == historyOnly }
-                    val from = parseDate(dateFrom)
-                    val to = parseDate(dateTo)
-                    val validDates = (dateFrom.isBlank() || from != null) &&
-                            (dateTo.isBlank() || to != null) &&
-                            (from == null || to == null || !from.isAfter(to))
-
                     item {
                         ReorderFilters(
-                            statuses = if (historyOnly) Finished.toList() else ActiveStatuses,
+                            statuses = if (historyOnly) finishedFilterStatuses else activeFilterStatuses,
                             status = statusFilter,
                             priority = priorityFilter,
                             from = dateFrom,
@@ -454,40 +674,24 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
                         )
                     }
 
-                    val visible = tabRows.filter { row ->
-                        val day = requestInstant(row.createdAt)?.atZone(MalaysiaZone)?.toLocalDate()
-                        validDates &&
-                            (statusFilter == null || row.status == statusFilter) &&
-                            (priorityFilter == null || row.priority == priorityFilter) &&
-                            (from == null || (day != null && !day.isBefore(from))) &&
-                            (to == null || (day != null && !day.isAfter(to)))
-                    }.sortedWith(
-                        compareByDescending<Reorder> { supplierView && !historyOnly && it.priority == "URGENT" }
-                            .thenByDescending { requestInstant(it.createdAt) }
-                            .thenByDescending { it.id }
-                    )
-
                     item {
                         Text(
-                            text = "Requests (${visible.size})",
+                            text = "Requests (${visibleRequests.size})",
                             color = Ink,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
 
-                    if (visible.isEmpty() && !busy) {
+                    if (visibleRequests.isEmpty() && !uiState.isRefreshing && uiState.hasLoaded) {
                         item {
                             ReorderCard {
                                 Text(
-                                    text = if (!validDates) {
-                                        "Check the date range."
-                                    } else if (tabRows.isNotEmpty()) {
-                                        "No requests match these filters."
-                                    } else if (historyOnly) {
-                                        "No completed requests yet."
-                                    } else {
-                                        "No active requests yet."
+                                    text = when {
+                                        !validDates -> "Check the date range."
+                                        tabRows.isNotEmpty() -> "No requests match these filters."
+                                        historyOnly -> "No completed requests yet."
+                                        else -> "No active requests yet."
                                     },
                                     color = Muted
                                 )
@@ -495,21 +699,24 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
                         }
                     }
 
-                    items(visible, key = { it.id }) { request ->
+                    items(visibleRequests, key = { it.id }) { request ->
+                        val productName = productsById[request.productId]?.name ?: "Product #${request.productId}"
+                        val supplierName = suppliersById[request.supplierId]?.name ?: "Supplier #${request.supplierId}"
+
                         Card(
                             onClick = {
-                                runTask {
-                                    loadDetails(request.id)
-                                    selectedId = request.id
-                                }
+                                selectedId = request.id
+                                viewModel.loadDetails(request.id)
                             },
-                            enabled = !busy,
+                            enabled = !uiState.isSubmitting,
                             shape = CardShape,
                             colors = CardDefaults.cardColors(containerColor = Color.White),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -517,70 +724,100 @@ fun ReorderScreen(modifier: Modifier = Modifier) {
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    val product = data.products
-                                        .firstOrNull { it.id == request.productId }?.name
                                     Text(
-                                        text = product ?: "Unavailable product",
+                                        text = productName,
                                         color = Ink,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Text("RO-${request.id}", color = Muted, fontSize = 12.sp)
-                                    Text(requestTime(request.createdAt), color = Muted, fontSize = 12.sp)
-                                    PriorityBadge(request.priority)
                                     Text(
-                                        quantityLabel(request, data),
+                                        text = if (supplierView) "RO-${request.id}" else "RO-${request.id} · $supplierName",
                                         color = Muted,
-                                        fontSize = 12.sp
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                    Text(
+                                        text = requestTime(request.createdAt),
+                                        color = Muted,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        PriorityBadge(request.priority)
+                                        Text(
+                                            text = quantityLabel(request, data),
+                                            color = Muted,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
 
-                                Text(
-                                    text = statusLabel(request.status),
-                                    color = Navy,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier
-                                        .background(Color(0xFFE8EEF6), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                                )
+                                StatusPill(request.status)
                             }
                         }
                     }
+                } else if (!uiState.hasLoaded && !isPreview) {
+                    item {
+                        ReorderSummary(rows = emptyList(), showPlaceholders = true)
+                    }
                 }
             }
         }
 
-        action?.let { next ->
-            ReorderActionDialog(
-                action = next,
-                busy = busy,
-                error = error,
-                onDismiss = {
-                    action = null
-                    error = null
-                }
-            ) { input ->
-                runTask {
-                    if (selected != null) {
-                        repository.transition(
-                            selected.id,
-                            next,
-                            if (next == "RECEIVED") "" else input,
-                            if (next == "RECEIVED") input.toLongOrNull() else null
-                        )
-                    }
-                    action = null
-                    reload()
-                }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+    }
+
+    val activeAction = action
+    if (activeAction != null && selected != null && data != null) {
+        val productUnit = data.products.firstOrNull { it.id == selected.productId }?.unit.orEmpty()
+        val matchingReceipts = remember(data.receipts, selected) {
+            data.receipts.filter { r ->
+                r.productId == selected.productId &&
+                    r.supplierId == selected.supplierId &&
+                    abs(r.quantity - selected.quantity) < 0.0001
             }
         }
+        ReorderActionDialog(
+            action = activeAction,
+            reorder = selected,
+            matchingReceipts = matchingReceipts,
+            unit = productUnit,
+            isSubmitting = uiState.isSubmitting,
+            error = uiState.actionError,
+            onClearError = { viewModel.clearActionError() },
+            onDismiss = {
+                if (!uiState.isSubmitting) {
+                    action = null
+                    viewModel.clearActionError()
+                }
+            },
+            onConfirm = { noteInput, receiptId ->
+                viewModel.transition(
+                    id = selected.id,
+                    status = activeAction,
+                    note = noteInput,
+                    receiptId = receiptId
+                )
+            }
+        )
     }
 }
 
-private val PendingStatuses = setOf("PENDING", "PENDING_APPROVAL")
-private val ProgressStatuses = setOf("ACCEPTED", "PREPARING", "DISPATCHED")
-
 @Composable
-private fun ReorderSummary(rows: List<Reorder>) {
+private fun ReorderSummary(rows: List<Reorder>, showPlaceholders: Boolean = false) {
     SummaryStatsCard(
         stats = listOf(
             SummaryStat("PENDING", rows.count { it.status in PendingStatuses }.toString()),
@@ -594,7 +831,8 @@ private fun ReorderSummary(rows: List<Reorder>) {
                 rows.count { it.status == "DELIVERED" }.toString(),
                 Color(0xFF9BE8CA)
             )
-        )
+        ),
+        showPlaceholders = showPlaceholders
     )
 }
 
@@ -621,7 +859,7 @@ private fun ReorderTabs(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) Navy else Color.Transparent)
                     .selectable(
@@ -636,7 +874,9 @@ private fun ReorderTabs(
                     text = label,
                     fontSize = 14.sp,
                     color = if (selected) Color.White else Muted,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -649,89 +889,180 @@ private fun ReorderForm(
     initialProduct: ReorderOption?,
     data: ReorderOptions,
     rows: List<Reorder>,
-    busy: Boolean,
+    isSubmitting: Boolean,
+    serverError: String?,
+    onClearServerError: () -> Unit,
     onBack: () -> Unit,
-    onSave: (Long, Long, String, String, String) -> Unit
+    onSave: (Long, Long, BigDecimal, String, String, String?, String, String) -> Unit
 ) {
-    var product by remember(request?.id, initialProduct?.id) {
+    val formKey = "${request?.id ?: -1L}_${initialProduct?.id ?: -1L}"
+    val activeSuppliers = remember(data.suppliers, request?.supplierId) {
+        data.suppliers.filter { it.active || it.id == request?.supplierId }
+    }
+
+    var product by rememberSaveable(formKey) {
         mutableStateOf(request?.productId ?: initialProduct?.id)
     }
-    var supplier by remember(request?.id, initialProduct?.id) {
+    var supplier by rememberSaveable(formKey) {
         val knownSuppliers = initialProduct?.previousSupplierIds.orEmpty()
-        val suggested = data.suppliers.singleOrNull { it.id in knownSuppliers }
-        mutableStateOf(if (request != null) request.supplierId else suggested?.id)
+        val suggested = activeSuppliers.singleOrNull { it.id in knownSuppliers }
+        mutableStateOf(request?.supplierId ?: suggested?.id)
     }
-    var quantity by remember(request?.id) {
-        mutableStateOf(request?.quantity?.toString().orEmpty())
+    var quantity by rememberSaveable(formKey) {
+        mutableStateOf(
+            request?.quantity?.toBigDecimal()?.stripTrailingZeros()?.toPlainString().orEmpty()
+        )
     }
+    var priority by rememberSaveable(formKey) { mutableStateOf(request?.priority ?: "NORMAL") }
+    // Persisted independently of product/supplier switches so typed text is never wiped
+    var reason by rememberSaveable(formKey) { mutableStateOf(request?.additionalReason.orEmpty()) }
+    var expectedDate by rememberSaveable(formKey) { mutableStateOf(request?.date.orEmpty()) }
+    var reference by rememberSaveable(formKey) { mutableStateOf(request?.reference.orEmpty()) }
+    var notes by rememberSaveable(formKey) { mutableStateOf(request?.notes.orEmpty()) }
 
-    var priority by remember(request?.id) { mutableStateOf(request?.priority ?: "NORMAL") }
-    var reason by remember(request?.id, product, supplier) { mutableStateOf(request?.additionalReason.orEmpty()) }
-    val openOrders = rows.filter {
-        it.productId == product && it.id != request?.id && it.status !in Finished
+    val openOrders = remember(rows, product, request?.id) {
+        rows.filter {
+            it.productId == product && it.id != request?.id && it.status !in Finished
+        }
     }
     val requiresReason = openOrders.isNotEmpty() &&
-            (request == null || product != request.productId || supplier != request.supplierId)
+        (request == null || product != request.productId || supplier != request.supplierId)
 
-    val activeProducts = data.products.filter { it.active }
-    val currentProduct = activeProducts.firstOrNull { it.id == product }
-    val previousSupplierIds = currentProduct?.previousSupplierIds.orEmpty().toSet()
-    val supplierOptions = data.suppliers.sortedByDescending { it.id in previousSupplierIds }
+    val activeProducts = remember(data.products) { data.products.filter { it.active } }
+    val currentProduct = remember(activeProducts, product) { activeProducts.firstOrNull { it.id == product } }
+    val previousSupplierIds = remember(currentProduct) { currentProduct?.previousSupplierIds.orEmpty().toSet() }
+    val supplierOptions = remember(activeSuppliers, previousSupplierIds) {
+        activeSuppliers.sortedByDescending { it.id in previousSupplierIds }.map { s ->
+            if (s.id in previousSupplierIds) {
+                s.copy(name = "${s.name} (Previous)")
+            } else {
+                s
+            }
+        }
+    }
+
     val parsedQuantity = quantity.trim().replace(',', '.').toBigDecimalOrNull()
-    val validQuantity = parsedQuantity != null && parsedQuantity.signum() > 0 &&
-            parsedQuantity.toDouble().isFinite() && parsedQuantity.toDouble() > 0
+    val validQuantity = parsedQuantity != null &&
+        parsedQuantity.signum() > 0 &&
+        parsedQuantity.toDouble().isFinite() &&
+        parsedQuantity.toDouble() > 0.0
     val unit = currentProduct?.unit.orEmpty()
-    val quantityLabel = if (unit.isBlank()) "Reorder quantity" else "Reorder quantity ($unit)"
+    val quantityLabel = if (unit.isBlank()) "Reorder quantity *" else "Reorder quantity ($unit) *"
 
     ReorderCard {
-        TextButton(enabled = !busy, onClick = onBack) { Text("‹ Back") }
+        TextButton(
+            enabled = !isSubmitting,
+            onClick = onBack,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+        ) {
+            Text("‹ Back", color = Navy)
+        }
+
+        if (!serverError.isNullOrBlank()) {
+            Surface(
+                shape = FieldShape,
+                color = DangerBg,
+                border = BorderStroke(1.dp, DangerBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = serverError,
+                    color = Danger,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
 
         if (request == null && initialProduct != null) {
-            Text(initialProduct.name, color = Ink, fontWeight = FontWeight.SemiBold)
+            Text(initialProduct.name, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         } else {
-            ReorderPicker("Product", activeProducts, product, !busy) { productId ->
+            ReorderPicker("Product *", activeProducts, product, !isSubmitting) { productId ->
                 if (productId != product) {
                     product = productId
                     val previousIds = activeProducts
                         .firstOrNull { it.id == productId }?.previousSupplierIds.orEmpty()
-                    supplier = data.suppliers.filter { it.id in previousIds }.singleOrNull()?.id
+                    supplier = activeSuppliers.filter { it.id in previousIds }.singleOrNull()?.id
+                    if (serverError != null) onClearServerError()
                 }
             }
         }
 
-        ReorderPicker("Supplier", supplierOptions, supplier, !busy && currentProduct != null) {
+        ReorderPicker("Supplier *", supplierOptions, supplier, !isSubmitting && currentProduct != null) {
             supplier = it
+            if (serverError != null) onClearServerError()
         }
 
         if (activeProducts.isEmpty()) {
-            Text("Add an active product in Inventory first.", color = Muted)
+            Text("Add an active product in Inventory first.", color = Muted, fontSize = 13.sp)
         }
-        if (data.suppliers.isEmpty()) {
-            Text("Add a supplier in Supplier Management first.", color = Muted)
+        if (activeSuppliers.isEmpty()) {
+            Text("Add an active supplier in Supplier Management first.", color = Muted, fontSize = 13.sp)
         }
 
         ReorderField(
             value = quantity,
-            onChange = { quantity = it },
+            onChange = {
+                quantity = it
+                if (serverError != null) onClearServerError()
+            },
             label = quantityLabel,
-            enabled = !busy,
+            enabled = !isSubmitting,
             keyboardType = KeyboardType.Decimal
         )
 
-        ChoiceField("Priority", Priorities, priority, !busy, { statusLabel(it) }) {
+        ChoiceField("Priority", Priorities, priority, !isSubmitting, ::statusLabel) {
             priority = it ?: "NORMAL"
+            if (serverError != null) onClearServerError()
         }
+
+        ReorderDatePicker(
+            label = "Expected delivery (optional)",
+            value = expectedDate,
+            enabled = !isSubmitting,
+            minToday = true,
+            onSelect = {
+                expectedDate = it
+                if (serverError != null) onClearServerError()
+            }
+        )
+
+        ReorderField(
+            value = reference,
+            onChange = {
+                if (it.length <= 100) reference = it
+                if (serverError != null) onClearServerError()
+            },
+            label = "Reference / PO number (optional)",
+            enabled = !isSubmitting
+        )
+
+        ReorderField(
+            value = notes,
+            onChange = {
+                if (it.length <= 1000) notes = it
+                if (serverError != null) onClearServerError()
+            },
+            label = "Delivery notes (optional)",
+            enabled = !isSubmitting,
+            singleLine = false,
+            minLines = 2
+        )
 
         if (openOrders.isNotEmpty()) {
             Text("Active requests for this product", color = Navy, fontWeight = FontWeight.SemiBold)
             openOrders.forEach { order ->
                 val supplierName = data.suppliers.firstOrNull { it.id == order.supplierId }?.name
                 Column(
-                    Modifier.fillMaxWidth().background(Background, FieldShape).padding(12.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Background, FieldShape)
+                        .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("RO-${order.id} · ${statusLabel(order.status)}", fontWeight = FontWeight.SemiBold)
-                    Text("${quantityLabel(order, data)} · ${supplierName ?: "Supplier #${order.supplierId}"}")
+                    Text("RO-${order.id} · ${statusLabel(order.status)}", fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("${quantityLabel(order, data)} · ${supplierName ?: "Supplier #${order.supplierId}"}", color = Ink)
                     Text(
                         listOfNotNull(order.createdByRole?.let { statusLabel(it) }, requestTime(order.createdAt))
                             .joinToString(" · "),
@@ -741,20 +1072,49 @@ private fun ReorderForm(
                 }
             }
         }
+
         if (requiresReason) {
-            ReorderField(reason, { reason = it }, "Reason for additional reorder", !busy)
+            ReorderField(
+                value = reason,
+                onChange = {
+                    if (it.length <= 500) reason = it
+                    if (serverError != null) onClearServerError()
+                },
+                label = "Reason for additional reorder *",
+                enabled = !isSubmitting,
+                singleLine = false,
+                minLines = 2
+            )
         }
 
+        val canSubmit = !isSubmitting &&
+            currentProduct != null &&
+            activeSuppliers.any { it.id == supplier } &&
+            validQuantity &&
+            (!requiresReason || reason.isNotBlank())
+
         ReorderButton(
-            label = if (request == null) "Submit reorder request" else "Save changes",
-            enabled = !busy && currentProduct != null &&
-                    supplierOptions.any { it.id == supplier } && validQuantity &&
-                    (!requiresReason || reason.isNotBlank())
+            label = when {
+                isSubmitting -> "Saving…"
+                request == null -> "Submit reorder request"
+                else -> "Save changes"
+            },
+            enabled = canSubmit,
+            loading = isSubmitting
         ) {
             val productId = currentProduct?.id ?: return@ReorderButton
             val supplierId = supplier ?: return@ReorderButton
             val amount = parsedQuantity ?: return@ReorderButton
-            onSave(productId, supplierId, amount.toString(), priority, reason.trim())
+            onSave(
+                productId,
+                supplierId,
+                amount,
+                priority,
+                reason.trim(),
+                expectedDate.trim().takeIf { it.isNotBlank() },
+                reference.trim(),
+                notes.trim()
+            )
         }
     }
 }
@@ -775,16 +1135,20 @@ private fun ReorderPicker(
         OutlinedButton(
             onClick = { expanded = true },
             enabled = enabled && options.isNotEmpty(),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
             shape = FieldShape,
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Column(Modifier.weight(1f)) {
-                Text(label, color = Muted, fontSize = 10.sp)
+                Text(label, color = Muted, fontSize = 11.sp)
                 Text(
                     text = options.firstOrNull { it.id == selected }?.name ?: "Select $label",
                     color = if (enabled) Ink else Muted,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Text(if (expanded) "▴" else "▾", color = Muted)
@@ -793,7 +1157,9 @@ private fun ReorderPicker(
         DropdownMenu(
             expanded = expanded && enabled,
             onDismissRequest = { expanded = false },
-            modifier = Modifier.width(fieldWidth).heightIn(max = 320.dp)
+            modifier = Modifier
+                .width(fieldWidth)
+                .heightIn(max = 320.dp)
         ) {
             options.forEach { option ->
                 DropdownMenuItem(
@@ -808,62 +1174,203 @@ private fun ReorderPicker(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReorderActionDialog(
     action: String,
-    busy: Boolean,
+    reorder: Reorder,
+    matchingReceipts: List<ReorderReceipt>,
+    unit: String,
+    isSubmitting: Boolean,
     error: String?,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (note: String, receiptId: Long?) -> Unit
 ) {
-    var input by remember(action) { mutableStateOf("") }
+    val stateKey = "${action}_${reorder.id}"
+    var input by rememberSaveable(stateKey) {
+        mutableStateOf(
+            if (action == "RECEIVED") matchingReceipts.firstOrNull()?.movementId?.toString().orEmpty()
+            else ""
+        )
+    }
+    var receiptNote by rememberSaveable("${stateKey}_note") { mutableStateOf("") }
+    var receiptPickerExpanded by remember { mutableStateOf(false) }
+
+    val requiresReason = action in setOf("CANCELLED", "REJECTED", "ADMIN_REJECTED")
+    val isDestructive = requiresReason
 
     val label = when (action) {
-        "CANCELLED" -> "Reason (required)"
-        "RECEIVED" -> "Stock In movement ID"
+        "CANCELLED" -> "Cancellation reason *"
+        "REJECTED", "ADMIN_REJECTED" -> "Rejection reason *"
+        "RECEIVED" -> "Stock In movement ID *"
         else -> "Notes (optional)"
     }
     val title = when (action) {
         "CANCELLED" -> "Cancel request?"
+        "REJECTED" -> "Reject reorder request?"
+        "ADMIN_REJECTED" -> "Reject Staff reorder?"
         "RECEIVED" -> "Confirm received products"
+        "APPROVED" -> "Approve and send to supplier?"
         else -> "Mark as ${statusLabel(action).lowercase()}?"
     }
-    val valid = when (action) {
-        "CANCELLED" -> input.isNotBlank()
-        "RECEIVED" -> (input.trim().toLongOrNull() ?: 0) > 0
+    val parsedReceiptId = input.trim().toLongOrNull()
+    val valid = when {
+        requiresReason -> input.isNotBlank()
+        action == "RECEIVED" -> (parsedReceiptId ?: 0L) > 0L
         else -> true
     }
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(title, fontWeight = FontWeight.Bold) },
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        containerColor = Color.White,
+        title = { Text(title, fontWeight = FontWeight.Bold, color = Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!error.isNullOrBlank()) {
+                    Surface(
+                        shape = FieldShape,
+                        color = DangerBg,
+                        border = BorderStroke(1.dp, DangerBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = error,
+                            color = Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 if (action == "RECEIVED") {
-                    Text("Record the delivery in Stock In first. Enter its movement ID to close this request.")
+                    val qtyText = "${reorder.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit".trim()
+                    Text(
+                        text = "Link the Stock In Purchase Receipt recorded for this delivery (exact quantity: $qtyText).",
+                        color = Muted,
+                        fontSize = 13.sp
+                    )
+
+                    if (matchingReceipts.isNotEmpty()) {
+                        val selectedReceipt = matchingReceipts.firstOrNull { it.movementId == parsedReceiptId }
+                        ExposedDropdownMenuBox(
+                            expanded = receiptPickerExpanded,
+                            onExpandedChange = { if (!isSubmitting) receiptPickerExpanded = it }
+                        ) {
+                            OutlinedTextField(
+                                value = selectedReceipt?.let { r ->
+                                    "#${r.movementId} · ${r.batchCode} (${r.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit)".trim()
+                                } ?: "Choose matching Stock In receipt",
+                                onValueChange = {},
+                                readOnly = true,
+                                enabled = !isSubmitting,
+                                label = { Text("Matching Stock In receipts") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(receiptPickerExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = receiptPickerExpanded,
+                                onDismissRequest = { receiptPickerExpanded = false }
+                            ) {
+                                matchingReceipts.forEach { r ->
+                                    val datePart = r.recordedAt.takeIf { it.isNotBlank() }
+                                        ?.let { " · ${requestTime(it)}" }
+                                        .orEmpty()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Movement #${r.movementId} · ${r.batchCode} · ${r.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit$datePart".trim()
+                                            )
+                                        },
+                                        onClick = {
+                                            input = r.movementId.toString()
+                                            receiptPickerExpanded = false
+                                            if (error != null) onClearError()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = FieldShape,
+                            color = AmberBg,
+                            border = BorderStroke(1.dp, AmberBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No matching unlinked Stock In Purchase Receipt found yet for this product, supplier, and exact quantity. Record the delivery in Stock Management first, or enter a valid Movement ID below.",
+                                color = AmberText,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                 }
 
                 ReorderField(
                     value = input,
-                    onChange = { input = it },
+                    onChange = {
+                        input = it
+                        if (error != null) onClearError()
+                    },
                     label = label,
-                    enabled = !busy,
-                    keyboardType = if (action == "RECEIVED") KeyboardType.Number else KeyboardType.Text
+                    enabled = !isSubmitting,
+                    keyboardType = if (action == "RECEIVED") KeyboardType.Number else KeyboardType.Text,
+                    singleLine = action == "RECEIVED",
+                    minLines = if (action == "RECEIVED") 1 else 2
                 )
 
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (action == "RECEIVED") {
+                    ReorderField(
+                        value = receiptNote,
+                        onChange = {
+                            receiptNote = it
+                            if (error != null) onClearError()
+                        },
+                        label = "Receiving notes (optional)",
+                        enabled = !isSubmitting
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = !busy && valid,
-                onClick = { onConfirm(input.trim()) }
+                enabled = !isSubmitting && valid,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDestructive) Danger else Navy,
+                    contentColor = Color.White
+                ),
+                onClick = {
+                    if (action == "RECEIVED") {
+                        onConfirm(receiptNote.trim(), parsedReceiptId)
+                    } else {
+                        onConfirm(input.trim(), null)
+                    }
+                }
             ) {
-                Text(if (busy) "Saving…" else "Confirm")
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving…")
+                } else {
+                    Text("Confirm")
+                }
             }
         },
         dismissButton = {
-            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+            TextButton(enabled = !isSubmitting, onClick = onDismiss) {
+                Text("Cancel")
+            }
         }
     )
 }
@@ -874,21 +1381,24 @@ private fun ReorderField(
     onChange: (String) -> Unit,
     label: String,
     enabled: Boolean,
-    keyboardType: KeyboardType = KeyboardType.Text
+    keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
+    minLines: Int = 1
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
         enabled = enabled,
-        singleLine = true,
+        singleLine = singleLine,
+        minLines = minLines,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         shape = FieldShape,
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = Color.White,
             unfocusedContainerColor = Color.White,
-            disabledContainerColor = Color.White,
+            disabledContainerColor = Color(0xFFF8FAFC),
             focusedBorderColor = Navy,
             unfocusedBorderColor = InputBorder,
             unfocusedLabelColor = Muted
@@ -897,14 +1407,37 @@ private fun ReorderField(
 }
 
 @Composable
-private fun ReorderButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun ReorderButton(
+    label: String,
+    enabled: Boolean,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
     Button(
         onClick = onClick,
-        enabled = enabled,
+        enabled = enabled && !loading,
         shape = FieldShape,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
+        colors = ButtonDefaults.buttonColors(
+            containerColor = Navy,
+            contentColor = Color.White
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
     ) {
-        Text(label, fontWeight = FontWeight.SemiBold)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White
+                )
+            }
+            Text(label, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -923,13 +1456,54 @@ private fun ReorderCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            color = Muted,
+            fontSize = 13.sp,
+            modifier = Modifier.width(126.dp)
+        )
+        Text(
+            text = value,
+            color = Ink,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun StatusPill(status: String) {
+    val (bg, fg) = when (status) {
+        "PENDING_APPROVAL", "PENDING" -> Color(0xFFFFF8E1) to Color(0xFFB45309)
+        "ACCEPTED", "PREPARING", "DISPATCHED" -> Color(0xFFE3F2FD) to Color(0xFF1565C0)
+        "DELIVERED", "RECEIVED" -> Color(0xFFD1FAE5) to Color(0xFF047857)
+        "REJECTED", "ADMIN_REJECTED", "CANCELLED" -> DangerBg to Danger
+        else -> Color(0xFFE8EEF6) to Navy
+    }
+    Text(
+        text = statusLabel(status),
+        color = fg,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .background(bg, RoundedCornerShape(8.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+    )
+}
+
 private fun statusLabel(status: String): String =
     when (status) {
         "PENDING_APPROVAL" -> "Awaiting Admin approval"
         "PENDING" -> "Awaiting Supplier"
         "ADMIN_REJECTED" -> "Rejected by Admin"
         "APPROVED" -> "Approved"
-        else -> status.lowercase().replaceFirstChar { it.titlecase() }
+        else -> status.lowercase(Locale.ENGLISH).replaceFirstChar { it.titlecase(Locale.ENGLISH) }
     }
 
 private fun quantityLabel(request: Reorder, options: ReorderOptions): String {
@@ -938,21 +1512,19 @@ private fun quantityLabel(request: Reorder, options: ReorderOptions): String {
     return "$quantity $unit".trim()
 }
 
-private val Priorities = listOf("NORMAL", "URGENT")
-private val ActiveStatuses = listOf(
-    "PENDING_APPROVAL", "PENDING", "ACCEPTED", "PREPARING", "DISPATCHED", "DELIVERED"
-)
-private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
-private val RequestTimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.ENGLISH)
-
 private fun requestInstant(value: String): Instant? =
-    runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
+    runCatching { OffsetDateTime.parse(value).toInstant() }
+        .recoverCatching { Instant.parse(value) }
+        .getOrNull()
 
 private fun requestTime(value: String): String =
     requestInstant(value)?.atZone(MalaysiaZone)?.format(RequestTimeFormat)?.let { "$it MYT" } ?: value
 
 private fun parseDate(value: String): LocalDate? =
     runCatching { LocalDate.parse(value.trim()) }.getOrNull()
+
+private fun formatDateDisplay(value: String): String =
+    parseDate(value)?.format(ReorderDateLabel) ?: value
 
 @Composable
 private fun PriorityBadge(priority: String) {
@@ -961,10 +1533,13 @@ private fun PriorityBadge(priority: String) {
         text = statusLabel(priority),
         color = if (urgent) Color(0xFF972D41) else Muted,
         fontSize = 12.sp,
-        modifier = Modifier.background(
-            if (urgent) Color(0xFFFBE7EC) else Color(0xFFE8EEF6),
-            RoundedCornerShape(8.dp)
-        ).padding(horizontal = 8.dp, vertical = 4.dp)
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier
+            .background(
+                if (urgent) Color(0xFFFBE7EC) else Color(0xFFE8EEF6),
+                RoundedCornerShape(8.dp)
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     )
 }
 
@@ -1000,7 +1575,7 @@ private fun ReorderFilters(
     onTo: (String) -> Unit,
     onClear: () -> Unit
 ) {
-    var showDates by remember { mutableStateOf(false) }
+    var showDates by rememberSaveable { mutableStateOf(false) }
     ReorderCard {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(Modifier.weight(1f)) {
@@ -1011,35 +1586,49 @@ private fun ReorderFilters(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { showDates = !showDates }) {
-                Text(if (showDates) "Hide dates" else "Filter by date")
+            TextButton(
+                onClick = { showDates = !showDates },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text(if (showDates) "Hide dates" else "Filter by date", color = Navy)
             }
             if (status != null || priority != null || from.isNotBlank() || to.isNotBlank()) {
-                TextButton(onClick = onClear) { Text("Clear filters") }
+                TextButton(
+                    onClick = onClear,
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Clear filters", color = Danger)
+                }
             }
         }
         if (showDates) {
             Text("Request date (MYT)", color = Muted, fontSize = 12.sp)
-            ReorderDatePicker("From", from, onFrom)
-            ReorderDatePicker("To", to, onTo)
+            ReorderDatePicker("From", from, onSelect = onFrom)
+            ReorderDatePicker("To", to, onSelect = onTo)
         } else if (from.isNotBlank() || to.isNotBlank()) {
-            Text("Request date  ${from.ifBlank { "Any date" }} to ${to.ifBlank { "Any date" }}", color = Muted)
+            Text("Request date  ${from.ifBlank { "Any date" }} to ${to.ifBlank { "Any date" }}", color = Muted, fontSize = 12.sp)
         }
         if (!validDates) {
-            Text("The end date must be on or after the start date.", color = MaterialTheme.colorScheme.error)
+            Text("The end date must be on or after the start date.", color = Danger, fontSize = 12.sp)
         }
     }
 }
 
-private val ReorderDateLabel = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
-
 @Composable
-private fun ReorderDatePicker(label: String, value: String, onSelect: (String) -> Unit) {
+private fun ReorderDatePicker(
+    label: String,
+    value: String,
+    enabled: Boolean = true,
+    minToday: Boolean = false,
+    onSelect: (String) -> Unit
+) {
     val context = LocalContext.current
     val selectedDate = parseDate(value)
     OutlinedButton(
+        enabled = enabled,
         onClick = {
-            val initialDate = selectedDate ?: LocalDate.now(MalaysiaZone)
+            val today = LocalDate.now(MalaysiaZone)
+            val initialDate = selectedDate ?: today
             DatePickerDialog(
                 context,
                 { _, year, month, day ->
@@ -1049,6 +1638,9 @@ private fun ReorderDatePicker(label: String, value: String, onSelect: (String) -
                 initialDate.monthValue - 1,
                 initialDate.dayOfMonth
             ).apply {
+                if (minToday) {
+                    datePicker.minDate = today.atStartOfDay(MalaysiaZone).toInstant().toEpochMilli()
+                }
                 if (selectedDate != null) {
                     setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Clear") { _, _ ->
                         onSelect("")
@@ -1056,8 +1648,14 @@ private fun ReorderDatePicker(label: String, value: String, onSelect: (String) -
                 }
             }.show()
         },
-        modifier = Modifier.fillMaxWidth()
+        shape = FieldShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
     ) {
-        Text("$label: ${selectedDate?.format(ReorderDateLabel) ?: "Select date"}")
+        Text(
+            text = "$label: ${selectedDate?.format(ReorderDateLabel) ?: "Select date"}",
+            color = if (enabled) Ink else Muted
+        )
     }
 }
