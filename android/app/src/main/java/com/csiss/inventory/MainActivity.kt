@@ -63,6 +63,7 @@ import com.csiss.inventory.ui.report.ReportScreen
 import com.csiss.inventory.ui.stock.StockScreen
 import com.csiss.inventory.ui.supplier.SupplierScreen
 import com.csiss.inventory.ui.temperature.TemperatureScreen
+import com.csiss.inventory.ui.theme.CSISSTheme
 import com.csiss.inventory.ui.user.UserManagementScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -92,45 +93,75 @@ class MainActivity : ComponentActivity() {
         ).isAppearanceLightStatusBars = true
 
         setContent {
-            MaterialTheme {
+            CSISSTheme(
+                darkTheme = false,
+                dynamicColor = false
+            ) {
                 var lastRoute by rememberSaveable { mutableStateOf(Screen.Stock.route) }
 
-                CsissAuthGate { currentUser, onLogout ->
+                CsissAuthGate { currentUser, userEmail, onLogout ->
                     val context = LocalContext.current
                     val alertRepository = remember { AlertRepository() }
-                    val isSupplier = currentUser.role == "SUPPLIER"
-                    val supplierRoutes = remember {
-                        setOf(Screen.Reorder.route, Screen.Claims.route, Screen.Profile.route)
-                    }
+                    val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
 
-                    val initialRoute = remember(currentUser.userId, isSupplier) {
-                        if (isSupplier && lastRoute !in supplierRoutes) {
-                            Screen.Reorder.route
-                        } else if (!isSupplier && lastRoute !in setOf(
-                                Screen.Stock.route, Screen.Inventory.route, Screen.Temperature.route,
-                                Screen.Alerts.route, Screen.Profile.route, Screen.Supplier.route,
-                                Screen.UserManagement.route, Screen.Reorder.route, Screen.Reports.route,
+                    val isSupplier = currentUser.role == "SUPPLIER"
+                    val isAdmin = currentUser.role == "ADMIN"
+
+                    val allowedRoutes = remember(currentUser.role) {
+                        when (currentUser.role) {
+                            "SUPPLIER" -> setOf(
+                                Screen.Reorder.route,
+                                Screen.Claims.route,
+                                Screen.Profile.route
+                            )
+                            "ADMIN" -> setOf(
+                                Screen.Stock.route,
+                                Screen.Inventory.route,
+                                Screen.Temperature.route,
+                                Screen.Alerts.route,
+                                Screen.Profile.route,
+                                Screen.Supplier.route,
+                                Screen.UserManagement.route,
+                                Screen.Reorder.route,
+                                Screen.Reports.route,
                                 Screen.Claims.route
                             )
-                        ) {
-                            Screen.Stock.route
-                        } else {
-                            lastRoute
+                            else -> setOf(
+                                Screen.Stock.route,
+                                Screen.Inventory.route,
+                                Screen.Temperature.route,
+                                Screen.Alerts.route,
+                                Screen.Profile.route,
+                                Screen.Supplier.route,
+                                Screen.Reorder.route,
+                                Screen.Reports.route,
+                                Screen.Claims.route
+                            )
                         }
                     }
+
+                    val defaultRoute = if (isSupplier) Screen.Reorder.route else Screen.Stock.route
+
+                    val initialRoute = remember(currentUser.userId, currentUser.role) {
+                        if (lastRoute in allowedRoutes) lastRoute else defaultRoute
+                    }
+
                     val navController = rememberNavController()
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val currentRoute = navBackStackEntry?.destination?.route
 
-                    LaunchedEffect(currentRoute) {
-                        if (currentRoute != null) {
-                            lastRoute = currentRoute
+                    val navigateTopLevel: (String) -> Unit = { route ->
+                        navController.navigate(route) {
+                            popUpTo(navController.graph.startDestinationId)
+                            launchSingleTop = true
                         }
                     }
 
-                    LaunchedEffect(isSupplier, currentRoute) {
-                        if (isSupplier && currentRoute != null && currentRoute !in supplierRoutes) {
-                            navController.navigate(Screen.Reorder.route) {
+                    LaunchedEffect(currentRoute, allowedRoutes) {
+                        if (currentRoute != null && currentRoute in allowedRoutes) {
+                            lastRoute = currentRoute
+                        } else if (currentRoute != null && currentRoute !in allowedRoutes) {
+                            navController.navigate(defaultRoute) {
                                 popUpTo(0) { inclusive = true }
                                 launchSingleTop = true
                             }
@@ -142,32 +173,36 @@ class MainActivity : ComponentActivity() {
                         onLogout()
                     }
 
-                    var alertsFilter by remember { mutableIntStateOf(0) }
-                    var openAlerts by remember { mutableStateOf<List<SystemAlertRow>>(emptyList()) }
-                    var openAlertCount by remember { mutableIntStateOf(0) }
-                    val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
-                    var pendingClaimCount by remember { mutableIntStateOf(0) }
-                    var showStartupAlertPopup by remember { mutableStateOf(false) }
-                    var hasShownPopupForSession by remember(currentUser.fullName) {
+                    var alertsFilter by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
+                    var openAlerts by remember(currentUser.userId) {
+                        mutableStateOf<List<SystemAlertRow>>(emptyList())
+                    }
+                    var openAlertCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
+                    var pendingClaimCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
+                    var showStartupAlertPopup by rememberSaveable(currentUser.userId) { mutableStateOf(false) }
+                    var hasShownPopupForSession by rememberSaveable(currentUser.userId) {
                         mutableStateOf(false)
                     }
                     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
                     val drawerScope = rememberCoroutineScope()
-                    var showDrawerLogoutDialog by remember { mutableStateOf(false) }
+                    var showDrawerLogoutDialog by rememberSaveable(currentUser.userId) {
+                        mutableStateOf(false)
+                    }
 
                     // Request Android 13+ notification permission for system pop-up banners
                     val permissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestPermission()
                     ) { _ -> }
 
-                    LaunchedEffect(Unit) {
+                    LaunchedEffect(currentUser.userId, isSupplier) {
                         if (!isSupplier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
 
-                    // Background check when internal staff/admin logs in or switches tabs
-                    LaunchedEffect(currentUser.fullName, isSupplier, currentRoute) {
+                    // Run startup sync once per signed-in session (not on every tab tap).
+                    // Live badge updates continue via NotificationScreen & ClaimScreen callbacks.
+                    LaunchedEffect(currentUser.userId, currentUser.role) {
                         if (isSupplier) {
                             openAlerts = emptyList()
                             openAlertCount = 0
@@ -216,19 +251,13 @@ class MainActivity : ComponentActivity() {
                                 onSupplierClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.Supplier.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.Supplier.route)
                                     }
                                 },
                                 onProfileClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.Profile.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.Profile.route)
                                     }
                                 },
                                 onLogoutClick = {
@@ -240,54 +269,41 @@ class MainActivity : ComponentActivity() {
                                 onUserClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.UserManagement.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.UserManagement.route)
                                     }
                                 },
                                 reorderSelected = currentRoute == Screen.Reorder.route,
                                 onReorderClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.Reorder.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.Reorder.route)
                                     }
                                 },
                                 reportsSelected = currentRoute == Screen.Reports.route,
                                 onReportsClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.Reports.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.Reports.route)
                                     }
                                 },
                                 claimsSelected = currentRoute == Screen.Claims.route,
                                 onClaimsClick = {
                                     drawerScope.launch {
                                         drawerState.close()
-                                        navController.navigate(Screen.Claims.route) {
-                                            popUpTo(navController.graph.startDestinationId)
-                                            launchSingleTop = true
-                                        }
+                                        navigateTopLevel(Screen.Claims.route)
                                     }
                                 }
                             )
                         }
                     ) {
                         Scaffold(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .statusBarsPadding(),
+                            modifier = Modifier.fillMaxSize(),
                             topBar = {
                                 Surface(color = Color.White) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .statusBarsPadding()
                                             .padding(vertical = 4.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -334,12 +350,7 @@ class MainActivity : ComponentActivity() {
                                     if (isSupplier) {
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Reorder.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Reorder.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Reorder.route) },
                                             icon = {
                                                 Icon(
                                                     imageVector = FluentuiSystemIconsClipboardBulletListRtl,
@@ -350,12 +361,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Claims.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Claims.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Claims.route) },
                                             icon = {
                                                 BadgedBox(
                                                     badge = {
@@ -379,12 +385,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Profile.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Profile.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Profile.route) },
                                             icon = {
                                                 Icon(
                                                     imageVector = FluentuiSystemIconsPerson,
@@ -396,12 +397,7 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Stock.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Stock.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Stock.route) },
                                             icon = {
                                                 Icon(
                                                     imageVector = FluentuiSystemIconsBox,
@@ -412,12 +408,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Inventory.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Inventory.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Inventory.route) },
                                             icon = {
                                                 Icon(
                                                     imageVector = MaterialIconsInventory,
@@ -428,12 +419,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                         NavigationBarItem(
                                             selected = currentRoute == Screen.Temperature.route,
-                                            onClick = {
-                                                navController.navigate(Screen.Temperature.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
-                                            },
+                                            onClick = { navigateTopLevel(Screen.Temperature.route) },
                                             icon = {
                                                 Icon(
                                                     imageVector = FluentuiSystemIconsTemperature,
@@ -446,10 +432,7 @@ class MainActivity : ComponentActivity() {
                                             selected = currentRoute == Screen.Alerts.route,
                                             onClick = {
                                                 alertsFilter = 0
-                                                navController.navigate(Screen.Alerts.route) {
-                                                    popUpTo(navController.graph.startDestinationId)
-                                                    launchSingleTop = true
-                                                }
+                                                navigateTopLevel(Screen.Alerts.route)
                                             },
                                             icon = {
                                                 BadgedBox(
@@ -488,61 +471,69 @@ class MainActivity : ComponentActivity() {
                                 popExitTransition = { ExitTransition.None }
                             ) {
                                 composable(Screen.Stock.route) {
-                                    StockScreen(currentUserId = currentUser.userId)
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        StockScreen(currentUserId = currentUser.userId)
+                                    }
                                 }
                                 composable(Screen.Temperature.route) {
-                                    TemperatureScreen(
-                                        canEditLimits = currentUser.role == "ADMIN",
-                                        onOpenAlerts = {
-                                            alertsFilter = 2
-                                            navController.navigate(Screen.Alerts.route) {
-                                                popUpTo(navController.graph.startDestinationId)
-                                                launchSingleTop = true
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        TemperatureScreen(
+                                            canEditLimits = isAdmin,
+                                            onOpenAlerts = {
+                                                alertsFilter = 2
+                                                navigateTopLevel(Screen.Alerts.route)
                                             }
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                                 composable(Screen.Alerts.route) {
-                                    NotificationScreen(
-                                        initialFilter = alertsFilter,
-                                        userRole = currentUser.role,
-                                        onOpenCountChanged = { newCount ->
-                                            openAlertCount = newCount
-                                        }
-                                    )
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        NotificationScreen(
+                                            initialFilter = alertsFilter,
+                                            userRole = currentUser.role,
+                                            onOpenCountChanged = { newCount ->
+                                                openAlertCount = newCount
+                                            }
+                                        )
+                                    }
                                 }
                                 composable(Screen.Profile.route) {
                                     ProfileScreen(
                                         user = currentUser,
+                                        userEmail = userEmail,
                                         onLogout = handleLogout
                                     )
                                 }
                                 composable(Screen.Inventory.route) {
-                                    InventoryScreen(
-                                        userRole = currentUser.role,
-                                        onHome = { navController.navigate(Screen.Stock.route) },
-                                        onAlerts = {
-                                            alertsFilter = 0
-                                            navController.navigate(Screen.Alerts.route)
-                                        },
-                                        onProfile = { navController.navigate(Screen.Profile.route) }
-                                    )
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        InventoryScreen(userRole = currentUser.role)
+                                    }
                                 }
                                 composable(Screen.Supplier.route) {
-                                    if (!isSupplier) {
-                                        SupplierScreen(
-                                            userRole = currentUser.role,
-                                            onHome = { navController.navigate(Screen.Stock.route) },
-                                            onAlerts = {
-                                                alertsFilter = 0
-                                                navController.navigate(Screen.Alerts.route)
-                                            },
-                                            onProfile = { navController.navigate(Screen.Profile.route) }
-                                        )
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        SupplierScreen(userRole = currentUser.role)
                                     }
                                 }
                                 composable(Screen.UserManagement.route) {
-                                    if (currentUser.role == "ADMIN") {
+                                    RoleGuardedRoute(
+                                        allowed = isAdmin,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
                                         UserManagementScreen(
                                             currentUserId = currentUser.userId
                                         )
@@ -563,7 +554,12 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 composable(Screen.Reports.route) {
-                                    ReportScreen()
+                                    RoleGuardedRoute(
+                                        allowed = !isSupplier,
+                                        onDenied = { navigateTopLevel(defaultRoute) }
+                                    ) {
+                                        ReportScreen()
+                                    }
                                 }
                             }
                         }
@@ -693,6 +689,19 @@ private fun BottomNavLabel(text: String) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
     )
+}
+
+@Composable
+private fun RoleGuardedRoute(
+    allowed: Boolean,
+    onDenied: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    if (allowed) {
+        content()
+    } else {
+        LaunchedEffect(Unit) { onDenied() }
+    }
 }
 
 @Composable

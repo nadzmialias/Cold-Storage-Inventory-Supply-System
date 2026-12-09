@@ -12,12 +12,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+sealed interface UserManagementEvent {
+    data class UserSaved(val isEdit: Boolean) : UserManagementEvent
+    data object StatusChanged : UserManagementEvent
+}
+
 data class UserManagementUiState(
     val users: List<ManagedUser> = emptyList(),
     val isLoading: Boolean = true,
     val hasLoadedOnce: Boolean = false,
     val isSaving: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val event: UserManagementEvent? = null
 )
 
 class UserManagementViewModel(
@@ -66,8 +72,7 @@ class UserManagementViewModel(
 
     fun saveUser(
         editingId: String?,
-        draft: UserDraft,
-        onSuccess: () -> Unit
+        draft: UserDraft
     ) {
         if (_uiState.value.isSaving) return
         viewModelScope.launch {
@@ -78,15 +83,6 @@ class UserManagementViewModel(
                 } else {
                     repository.updateUser(editingId, draft)
                 }
-                val refreshed = repository.loadUsers()
-                _uiState.update {
-                    it.copy(
-                        users = refreshed,
-                        isSaving = false,
-                        hasLoadedOnce = true
-                    )
-                }
-                onSuccess()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -96,29 +92,58 @@ class UserManagementViewModel(
                         error = friendlyError(e, "Unable to save user. Please check your details and try again.")
                     )
                 }
+                return@launch
+            }
+
+            // Mutation succeeded — always emit navigation event even if list refresh blips.
+            try {
+                val refreshed = repository.loadUsers()
+                _uiState.update {
+                    it.copy(
+                        users = refreshed,
+                        isSaving = false,
+                        hasLoadedOnce = true,
+                        event = UserManagementEvent.UserSaved(isEdit = editingId != null)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    val updatedList = if (editingId != null) {
+                        state.users.map { existing ->
+                            if (existing.id == editingId) {
+                                existing.copy(
+                                    fullName = draft.fullName,
+                                    username = draft.username,
+                                    role = draft.role
+                                )
+                            } else {
+                                existing
+                            }
+                        }
+                    } else {
+                        state.users
+                    }
+                    state.copy(
+                        users = updatedList,
+                        isSaving = false,
+                        event = UserManagementEvent.UserSaved(isEdit = editingId != null)
+                    )
+                }
             }
         }
     }
 
     fun changeStatus(
         userId: String,
-        newStatus: String,
-        onSuccess: () -> Unit
+        newStatus: String
     ) {
         if (_uiState.value.isSaving) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true, error = null) }
             try {
                 repository.changeStatus(userId, newStatus)
-                val refreshed = repository.loadUsers()
-                _uiState.update {
-                    it.copy(
-                        users = refreshed,
-                        isSaving = false,
-                        hasLoadedOnce = true
-                    )
-                }
-                onSuccess()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -128,8 +153,37 @@ class UserManagementViewModel(
                         error = friendlyError(e, "Unable to update account status. Please try again.")
                     )
                 }
+                return@launch
+            }
+
+            try {
+                val refreshed = repository.loadUsers()
+                _uiState.update {
+                    it.copy(
+                        users = refreshed,
+                        isSaving = false,
+                        hasLoadedOnce = true,
+                        event = UserManagementEvent.StatusChanged
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(
+                        users = state.users.map { existing ->
+                            if (existing.id == userId) existing.copy(status = newStatus) else existing
+                        },
+                        isSaving = false,
+                        event = UserManagementEvent.StatusChanged
+                    )
+                }
             }
         }
+    }
+
+    fun consumeEvent() {
+        _uiState.update { it.copy(event = null) }
     }
 
     fun clearError() {

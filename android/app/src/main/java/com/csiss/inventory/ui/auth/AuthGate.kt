@@ -3,40 +3,35 @@ package com.csiss.inventory.ui.auth
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-
-import com.csiss.inventory.data.Authentication
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.CsissUser
 import com.csiss.inventory.data.SupabaseClientProvider
-
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-
 @Composable
 fun CsissAuthGate(
+    authViewModel: AuthViewModel = viewModel(),
     content: @Composable (
-        CsissUser,
-        () -> Unit
+        user: CsissUser,
+        userEmail: String?,
+        onLogout: () -> Unit
     ) -> Unit
 ) {
-
-    val auth = remember {
-        SupabaseClientProvider.client.auth
-    }
-
-    val repository = remember {
-        Authentication()
-    }
-
-    val scope = rememberCoroutineScope()
+    val auth = remember { SupabaseClientProvider.client.auth }
+    val appContext = LocalContext.current.applicationContext
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val sessionStatus by auth.sessionStatus.collectAsState()
+    val uiState by authViewModel.uiState.collectAsState()
 
     val sessionUserId =
         (sessionStatus as? SessionStatus.Authenticated)
@@ -44,64 +39,33 @@ fun CsissAuthGate(
             ?.user
             ?.id
 
-    var activeUserId by rememberSaveable {
-        mutableStateOf<String?>(null)
-    }
-
-    var profile by remember {
-        mutableStateOf<CsissUser?>(null)
-    }
-
-    var profileError by remember {
-        mutableStateOf<String?>(null)
-    }
-
-    // Only clear profile on genuine sign-out, not on transient token refreshes when resuming the app.
+    // Clear profile only on genuine sign-out, not transient token refresh.
     LaunchedEffect(sessionStatus) {
         if (sessionStatus is SessionStatus.NotAuthenticated) {
-            activeUserId = null
-            profile = null
-            profileError = null
+            authViewModel.onSignedOut()
         }
     }
 
-    // Load the profile when a user signs in or an existing session is restored.
+    // Load profile when signed in or restored (and reject unfinished invite sessions).
     LaunchedEffect(sessionUserId) {
         if (sessionUserId != null) {
-            if (sessionUserId != activeUserId) {
-                profile = null
-                profileError = null
-                activeUserId = sessionUserId
-            }
+            authViewModel.onAuthenticatedSession(sessionUserId, appContext)
+        }
+    }
 
-            if (profile == null) {
-                try {
-                    val user = repository.getCurrentProfile()
-
-                    if (
-                        user != null &&
-                        user.status == "ACTIVE" &&
-                        user.role in listOf("ADMIN", "STAFF", "SUPPLIER")
-                    ) {
-                        profile = user
-                    } else {
-                        profileError =
-                            "This account is not authorized for CSISS."
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    profileError =
-                        "Unable to load your account profile."
-                }
+    // Re-verify active status when returning to foreground.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                authViewModel.refreshProfileQuietly()
             }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val logout: () -> Unit = {
-        scope.launch {
-            repository.signOut()
-        }
+        authViewModel.signOut(appContext)
     }
 
     when {
@@ -109,32 +73,28 @@ fun CsissAuthGate(
             LoginScreen()
         }
 
-        profile != null -> {
-            content(profile!!, logout)
+        uiState.profile != null -> {
+            content(uiState.profile!!, uiState.userEmail, logout)
         }
 
         sessionStatus is SessionStatus.RefreshFailure -> {
-            AuthMessage(
-                "Connection problem. Check your internet connection."
+            AuthErrorScreen(
+                message = "Connection problem. Check your internet connection and try again.",
+                showRetry = true,
+                busy = uiState.isRetryingRefresh || uiState.isSigningOut,
+                onRetry = { authViewModel.retrySessionRefresh() },
+                onSignOut = logout
             )
         }
 
-        profileError != null -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(profileError!!)
-
-                Spacer(Modifier.height(16.dp))
-
-                Button(onClick = logout) {
-                    Text("Sign Out")
-                }
-            }
+        uiState.profileError != null -> {
+            AuthErrorScreen(
+                message = uiState.profileError!!,
+                showRetry = !uiState.isUnauthorized,
+                busy = uiState.isLoadingProfile || uiState.isSigningOut,
+                onRetry = { authViewModel.retryLoadProfile() },
+                onSignOut = logout
+            )
         }
 
         else -> {
@@ -154,13 +114,67 @@ private fun AuthLoading() {
 }
 
 @Composable
-private fun AuthMessage(message: String) {
-    Box(
+private fun AuthErrorScreen(
+    message: String,
+    showRetry: Boolean,
+    busy: Boolean,
+    onRetry: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(
         modifier = Modifier
             .fillMaxSize()
+            .safeDrawingPadding()
             .padding(24.dp),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Text(message)
+        Text(
+            text = message,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(Modifier.height(20.dp))
+
+        if (showRetry) {
+            Button(
+                onClick = onRetry,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("Retry")
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onSignOut,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Sign Out")
+            }
+        } else {
+            Button(
+                onClick = onSignOut,
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Text("Sign Out")
+            }
+        }
     }
 }
