@@ -9,7 +9,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csiss.inventory.data.AlertRepository
 import com.csiss.inventory.data.SystemAlertRow
-import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
 import kotlinx.coroutines.CancellationException
@@ -44,7 +42,7 @@ private val TimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Local
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotificationScreen(
-    initialFilter: Int = 0, // 0 = Open, 1 = Stock, 2 = Temp, 3 = Done
+    initialFilter: Int = 0,
     userRole: String = "STAFF",
     onOpenCountChanged: (Int) -> Unit = {},
     modifier: Modifier = Modifier
@@ -89,6 +87,7 @@ fun NotificationScreen(
     }
 
     val openAlerts = alerts.filter { !it.isResolved }
+    val unacknowledgedCount = openAlerts.count { !it.isAcknowledged }
     val stockOpenCount = openAlerts.count { it.isStockRelated }
     val tempOpenCount = openAlerts.count { it.isTempRelated }
     val resolvedCount = alerts.count { it.isResolved }
@@ -99,7 +98,6 @@ fun NotificationScreen(
         3 -> alerts.filter { it.isResolved }
         else -> openAlerts
     }
-    val pullToRefreshState = rememberPullToRefreshState()
 
     MaterialTheme(
         colorScheme = lightColorScheme(
@@ -113,23 +111,15 @@ fun NotificationScreen(
             isRefreshing = busy,
             onRefresh = { runTask { reload() } },
             modifier = modifier.fillMaxSize(),
-            state = pullToRefreshState,
-            indicator = {
-                CsissLightRefreshIndicator(
-                    state = pullToRefreshState,
-                    isRefreshing = busy,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-            }
+            indicator = {}
         ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Background),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Header
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
@@ -148,6 +138,10 @@ fun NotificationScreen(
                     }
                 }
 
+                if (busy) {
+                    item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                }
+
                 error?.let { msg ->
                     item {
                         Text(
@@ -158,7 +152,6 @@ fun NotificationScreen(
                     }
                 }
 
-                // Summary Card matching Reorder & Inventory screens
                 item {
                     SummaryStatsCard(
                         stats = listOf(
@@ -177,7 +170,6 @@ fun NotificationScreen(
                     )
                 }
 
-                // Category Tabs: Open | Stock | Temp | Done
                 item {
                     AlertCategoryTabs(
                         selectedTab = selectedTab,
@@ -187,6 +179,30 @@ fun NotificationScreen(
                         doneCount = resolvedCount,
                         onSelect = { selectedTab = it }
                     )
+                }
+
+                if (selectedTab == 0 && unacknowledgedCount > 1) {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                runTask {
+                                    openAlerts.filter { !it.isAcknowledged }.forEach {
+                                        repository.acknowledgeAlert(it.alertId)
+                                    }
+                                    reload()
+                                }
+                            },
+                            enabled = !busy,
+                            shape = FieldShape,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Acknowledge All ($unacknowledgedCount)",
+                                color = Navy,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 if (visibleAlerts.isEmpty() && !busy) {

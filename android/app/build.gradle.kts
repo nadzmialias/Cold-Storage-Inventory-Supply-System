@@ -93,4 +93,9 @@ dependencies {
     implementation(libs.androidx.compose.animation)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
+    // Google Code Scanner (QR & Barcode scanning)
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // ZXing Core (Generates scannable QR labels for batches)
+    implementation("com.google.zxing:core:3.5.3")
+
 }

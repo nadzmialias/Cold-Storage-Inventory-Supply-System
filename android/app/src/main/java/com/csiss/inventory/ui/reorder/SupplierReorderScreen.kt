@@ -5,7 +5,10 @@ import androidx.compose.ui.Modifier
 
 @Composable
 fun SupplierReorderScreen(modifier: Modifier = Modifier) {
-    ReorderScreen(modifier)
+    ReorderScreen(
+        modifier,
+        supplierReorderActions = TODO()
+    )
 }
 
 internal fun supplierReorderActions(status: String): List<Pair<String, String>> =

@@ -1,17 +1,24 @@
 package com.csiss.inventory.ui.stock
 
 import android.app.DatePickerDialog
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csiss.inventory.data.EnrichedBatch
@@ -30,11 +38,11 @@ import com.csiss.inventory.data.StockSnapshot
 import com.csiss.inventory.data.StockTransaction
 import com.csiss.inventory.data.StorageArea
 import com.csiss.inventory.data.SupplierItem
-import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -59,6 +67,7 @@ fun StockScreen(
     currentUserId: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val repository = remember { StockRepository() }
     val scope = rememberCoroutineScope()
 
@@ -73,6 +82,7 @@ fun StockScreen(
 
     var showStockInDialog by remember { mutableStateOf(false) }
     var stockOutTarget by remember { mutableStateOf<EnrichedBatch?>(null) }
+    var qrPreviewBatch by remember { mutableStateOf<EnrichedBatch?>(null) }
 
     suspend fun reload() {
         snapshot = repository.loadLive()
@@ -108,7 +118,6 @@ fun StockScreen(
     val transactions = snapshot?.transactions.orEmpty()
     val lowCount = batches.count { it.isLowStock }
     val expiringCount = batches.count { it.isExpiringSoon }
-    val pullToRefreshState = rememberPullToRefreshState()
 
     MaterialTheme(
         colorScheme = lightColorScheme(
@@ -122,21 +131,14 @@ fun StockScreen(
             isRefreshing = busy,
             onRefresh = { runTask { reload() } },
             modifier = modifier.fillMaxSize(),
-            state = pullToRefreshState,
-            indicator = {
-                CsissLightRefreshIndicator(
-                    state = pullToRefreshState,
-                    isRefreshing = busy,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-            }
+            indicator = {}
         ) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Background),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Header
                 item {
@@ -155,6 +157,10 @@ fun StockScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                }
+
+                if (busy) {
+                    item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 }
 
                 bannerMessage?.let { msg ->
@@ -194,7 +200,7 @@ fun StockScreen(
                     }
                 }
 
-                // Summary Card matching Reorder & Inventory screens
+                // Summary Card
                 item {
                     SummaryStatsCard(
                         stats = listOf(
@@ -257,23 +263,55 @@ fun StockScreen(
                 }
 
                 if (!showHistoryTab) {
-                    // Search & Status Filter Chips
+                    // Search Bar + QR Scan Button + Status Filter Chips
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                label = { Text("Search product, batch code, or storage") },
-                                singleLine = true,
-                                shape = FieldShape,
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color.White,
-                                    unfocusedContainerColor = Color.White,
-                                    focusedBorderColor = Navy,
-                                    unfocusedBorderColor = InputBorder
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    label = { Text("Search product or batch") },
+                                    singleLine = true,
+                                    shape = FieldShape,
+                                    modifier = Modifier.weight(1f),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color.White,
+                                        unfocusedContainerColor = Color.White,
+                                        focusedBorderColor = Navy,
+                                        unfocusedBorderColor = InputBorder
+                                    )
                                 )
-                            )
+                                Button(
+                                    onClick = {
+                                        BatchQrScanner.scan(
+                                            context = context,
+                                            onResult = { scannedCode ->
+                                                val exactMatch = batches.firstOrNull {
+                                                    it.batch.batchCode.equals(scannedCode, ignoreCase = true)
+                                                }
+                                                if (exactMatch != null) {
+                                                    bannerMessage = "Scanned ${exactMatch.batch.batchCode}"
+                                                    stockOutTarget = exactMatch
+                                                } else {
+                                                    searchQuery = scannedCode
+                                                    bannerMessage = "Filtered by scanned code: $scannedCode"
+                                                }
+                                            },
+                                            onError = { err -> error = err }
+                                        )
+                                    },
+                                    enabled = !busy,
+                                    shape = FieldShape,
+                                    modifier = Modifier.height(56.dp)
+                                ) {
+                                    Text("Scan QR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
                                     "ALL" to "All (${batches.size})",
@@ -320,12 +358,37 @@ fun StockScreen(
                         BatchCard(
                             item = item,
                             enabled = !busy,
+                            onQrClick = { qrPreviewBatch = item },
                             onMoveClick = { stockOutTarget = item }
                         )
                     }
                 } else {
-                    // Movements History Tab
+                    // Movements History Tab + CSV Export
                     val batchMap = batches.associateBy { it.batch.batchId }
+
+                    if (transactions.isNotEmpty()) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    val savedName = exportMovementsCsv(context, transactions)
+                                    if (savedName != null) {
+                                        bannerMessage = "Saved $savedName to Downloads"
+                                    } else {
+                                        error = "Unable to export CSV report."
+                                    }
+                                },
+                                enabled = !busy,
+                                shape = FieldShape,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Export Movements Audit Log (CSV)",
+                                    color = Navy,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
 
                     if (transactions.isEmpty() && !busy) {
                         item {
@@ -345,6 +408,15 @@ fun StockScreen(
                     }
                 }
             }
+        }
+
+        // Batch QR Label Preview Dialog
+        val qrBatch = qrPreviewBatch
+        if (qrBatch != null) {
+            BatchQrDialog(
+                item = qrBatch,
+                onDismiss = { qrPreviewBatch = null }
+            )
         }
 
         // Stock In Dialog
@@ -377,7 +449,7 @@ fun StockScreen(
             )
         }
 
-        // Stock Out / Disposal / Adjustment Dialog
+        // Stock Out / Disposal / Adjustment Dialog (with FEFO Check)
         val target = stockOutTarget
         if (target != null) {
             StockOutDialog(
@@ -456,6 +528,7 @@ private fun StockTabs(
 private fun BatchCard(
     item: EnrichedBatch,
     enabled: Boolean,
+    onQrClick: () -> Unit,
     onMoveClick: () -> Unit
 ) {
     val unit = item.product?.unit ?: "units"
@@ -500,7 +573,10 @@ private fun BatchCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     text = "Expiry: ${item.batch.expiryDate}",
                     color = if (item.isExpiringSoon) Color(0xFF972D41) else Muted,
@@ -519,16 +595,87 @@ private fun BatchCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onMoveClick,
-                enabled = enabled,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Move / Out", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onQrClick,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("QR", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onMoveClick,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Move / Out", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun BatchQrDialog(
+    item: EnrichedBatch,
+    onDismiss: () -> Unit
+) {
+    val qrBitmap = remember(item.batch.batchCode) {
+        BatchQrScanner.generateQrBitmap(item.batch.batchCode, sizePx = 512)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Batch QR Label",
+                fontWeight = FontWeight.Bold,
+                color = Ink
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (qrBitmap != null) {
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(16.dp),
+                        shadowElevation = 2.dp
+                    ) {
+                        Image(
+                            bitmap = qrBitmap,
+                            contentDescription = "Batch QR Code",
+                            modifier = Modifier
+                                .size(210.dp)
+                                .padding(12.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = item.batch.batchCode,
+                    color = Navy,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${item.product?.productName ?: "Product"} · Exp: ${item.batch.expiryDate}",
+                    color = Muted,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 @Composable
@@ -617,7 +764,10 @@ private fun StockInDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Record Stock In", fontWeight = FontWeight.Bold, color = Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 DropdownSelector(
                     label = "Product",
                     items = products,
@@ -639,14 +789,32 @@ private fun StockInDialog(
                     itemLabel = { it.supplierName },
                     onSelect = { selectedSupplier = it }
                 )
-                OutlinedTextField(
-                    value = batchCode,
-                    onValueChange = { batchCode = it },
-                    label = { Text("Batch Code") },
-                    singleLine = true,
-                    shape = FieldShape,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = batchCode,
+                        onValueChange = { batchCode = it },
+                        label = { Text("Batch Code") },
+                        singleLine = true,
+                        shape = FieldShape,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            BatchQrScanner.scan(
+                                context = context,
+                                onResult = { batchCode = it }
+                            )
+                        },
+                        shape = FieldShape,
+                        modifier = Modifier.height(54.dp)
+                    ) {
+                        Text("Scan", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
                 OutlinedTextField(
                     value = quantity,
                     onValueChange = { quantity = it },
@@ -733,6 +901,23 @@ private fun StockOutDialog(
     var referenceCode by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
 
+    // FEFO Check: Find if an older batch of the same product expires earlier
+    val earlierFefoBatch = remember(selectedBatch, batches) {
+        val selectedExp = runCatching { LocalDate.parse(selectedBatch.batch.expiryDate) }.getOrNull()
+        if (selectedExp == null) null
+        else batches
+            .filter {
+                it.batch.productId == selectedBatch.batch.productId &&
+                        it.batch.batchId != selectedBatch.batch.batchId &&
+                        it.batch.quantityRemaining > 0.0
+            }
+            .minByOrNull { it.batch.expiryDate }
+            ?.takeIf { candidate ->
+                val candExp = runCatching { LocalDate.parse(candidate.batch.expiryDate) }.getOrNull()
+                candExp != null && candExp.isBefore(selectedExp)
+            }
+    }
+
     val parsedQty = quantity.trim().toDoubleOrNull() ?: 0.0
     val withinLimit = txType == "ADJUSTMENT" || parsedQty <= selectedBatch.batch.quantityRemaining
     val valid = parsedQty > 0.0 && withinLimit
@@ -741,7 +926,10 @@ private fun StockOutDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("Record Stock Movement", fontWeight = FontWeight.Bold, color = Ink) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 DropdownSelector(
                     label = "Batch",
                     items = batches,
@@ -751,6 +939,44 @@ private fun StockOutDialog(
                     },
                     onSelect = { selectedBatch = it }
                 )
+
+                // FEFO Warning Banner when dispatching newer stock before older expiring stock
+                if (txType == "OUT" && earlierFefoBatch != null) {
+                    Surface(
+                        color = Color(0xFFFEF3C7),
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "FEFO Notice: Older Stock Available",
+                                color = Color(0xFF92400E),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Batch ${earlierFefoBatch.batch.batchCode} expires earlier on ${earlierFefoBatch.batch.expiryDate}. Dispatch older stock first to avoid spoilage.",
+                                color = Color(0xFF92400E),
+                                fontSize = 11.sp
+                            )
+                            TextButton(
+                                onClick = { selectedBatch = earlierFefoBatch },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text(
+                                    text = "Switch to ${earlierFefoBatch.batch.batchCode} →",
+                                    color = Navy,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("OUT" to "Stock Out", "DISPOSAL" to "Disposal", "ADJUSTMENT" to "Adjust").forEach { (type, label) ->
                         FilterChip(
@@ -905,3 +1131,39 @@ private fun formatMytTime(raw: String): String =
             Instant.parse(raw).atZone(MalaysiaZone).format(TimeFormat) + " MYT"
         }.getOrDefault(raw)
     }
+
+private fun exportMovementsCsv(
+    context: Context,
+    transactions: List<StockTransaction>
+): String? = runCatching {
+    val fileName = "CSISS_Stock_Movements_${LocalDate.now(MalaysiaZone)}.csv"
+    val csv = buildString {
+        appendLine("movement_id,batch_id,transaction_type,reason,quantity,reference_code,notes,recorded_at")
+        for (tx in transactions) {
+            val safeNotes = tx.notes.orEmpty().replace(",", " ")
+            val safeRef = tx.referenceCode.orEmpty().replace(",", " ")
+            appendLine(
+                "${tx.movementId},${tx.batchId},${tx.transactionType},${tx.reason.orEmpty()}," +
+                        "${tx.quantity},$safeRef,$safeNotes,${tx.recordedAt}"
+            )
+        }
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, "text/csv")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return@runCatching null
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(csv.toByteArray())
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        File(dir, fileName).writeText(csv)
+    }
+    fileName
+}.getOrNull()

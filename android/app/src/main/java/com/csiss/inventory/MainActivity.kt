@@ -552,7 +552,10 @@ class MainActivity : ComponentActivity() {
                                     if (isSupplier) {
                                         SupplierReorderScreen()
                                     } else {
-                                        ReorderScreen()
+                                        ReorderScreen(
+                                            modifier = TODO(),
+                                            supplierReorderActions = TODO()
+                                        )
                                     }
                                 }
                                 composable(Screen.Claims.route) {
