@@ -2,9 +2,24 @@ package com.csiss.inventory.ui.stock
 
 import android.annotation.SuppressLint
 import android.app.DatePickerDialog
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -13,15 +28,34 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -67,10 +101,12 @@ fun StockScreen(
 
     var showHistoryTab by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var batchFilter by rememberSaveable { mutableStateOf("ALL") } // ALL, LOW, EXPIRING
+    var batchFilter by rememberSaveable { mutableStateOf("ALL") }
 
     var showStockInDialog by rememberSaveable { mutableStateOf(false) }
     var stockOutBatchId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var qrPreviewBatchId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var scanError by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(uiState.event) {
         when (uiState.event) {
@@ -92,11 +128,18 @@ fun StockScreen(
     val lowCount = batches.count { it.isLowStock }
     val expiringCount = batches.count { it.isExpiringSoon }
     val stockOutTarget = stockOutBatchId?.let { id -> batches.firstOrNull { it.batch.batchId == id } }
+    val qrPreviewTarget = qrPreviewBatchId?.let { id -> batches.firstOrNull { it.batch.batchId == id } }
     val pullToRefreshState = rememberPullToRefreshState()
 
     LaunchedEffect(stockOutBatchId, batches) {
         if (stockOutBatchId != null && stockOutTarget == null && snapshot != null && !uiState.isSubmitting) {
             stockOutBatchId = null
+        }
+    }
+
+    LaunchedEffect(qrPreviewBatchId, batches) {
+        if (qrPreviewBatchId != null && qrPreviewTarget == null && snapshot != null) {
+            qrPreviewBatchId = null
         }
     }
 
@@ -120,7 +163,6 @@ fun StockScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Header
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -166,6 +208,32 @@ fun StockScreen(
                 }
             }
 
+            scanError?.let { msg ->
+                item {
+                    Surface(
+                        color = Color(0xFFFDECEF),
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = msg,
+                                color = Color(0xFFB42332),
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { scanError = null }) {
+                                Text("Dismiss", color = Color(0xFFB42332))
+                            }
+                        }
+                    }
+                }
+            }
+
             uiState.loadError?.let { msg ->
                 item {
                     Text(
@@ -176,7 +244,6 @@ fun StockScreen(
                 }
             }
 
-            // Summary Card (retains purple gradient)
             item {
                 SummaryStatsCard(
                     stats = listOf(
@@ -196,7 +263,6 @@ fun StockScreen(
                 )
             }
 
-            // Primary Action Buttons: + Stock In & - Stock Out
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -204,6 +270,7 @@ fun StockScreen(
                 ) {
                     Button(
                         onClick = {
+                            scanError = null
                             viewModel.clearSubmitError()
                             showStockInDialog = true
                         },
@@ -218,6 +285,7 @@ fun StockScreen(
                     OutlinedButton(
                         onClick = {
                             if (batches.isNotEmpty()) {
+                                scanError = null
                                 viewModel.clearSubmitError()
                                 stockOutBatchId = batches.first().batch.batchId
                             }
@@ -233,7 +301,6 @@ fun StockScreen(
                 }
             }
 
-            // Segmented Tab Bar: Active Batches | Movements
             item {
                 StockTabs(
                     showHistory = showHistoryTab,
@@ -246,20 +313,45 @@ fun StockScreen(
             if (!showHistoryTab) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            label = { Text("Search product, batch code, or storage") },
-                            singleLine = true,
-                            shape = FieldShape,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = Color.White,
-                                unfocusedContainerColor = Color.White,
-                                focusedBorderColor = Navy,
-                                unfocusedBorderColor = InputBorder
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                label = { Text("Search product, batch code, or storage") },
+                                singleLine = true,
+                                shape = FieldShape,
+                                modifier = Modifier.weight(1f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.White,
+                                    unfocusedContainerColor = Color.White,
+                                    focusedBorderColor = Navy,
+                                    unfocusedBorderColor = InputBorder
+                                )
                             )
-                        )
+                            ScanQrButton(
+                                label = "Scan QR",
+                                onBatchCodeScanned = { scannedCode ->
+                                    scanError = null
+                                    val clean = scannedCode.trim()
+                                    val matched = batches.firstOrNull {
+                                        it.batch.batchCode.equals(clean, ignoreCase = true)
+                                    }
+                                    if (matched != null) {
+                                        viewModel.clearSubmitError()
+                                        stockOutBatchId = matched.batch.batchId
+                                    } else {
+                                        searchQuery = clean
+                                    }
+                                },
+                                onScanError = { err -> scanError = err },
+                                modifier = Modifier.heightIn(min = 56.dp)
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -287,9 +379,9 @@ fun StockScreen(
                         else -> true
                     }
                     val matchesQuery = q.isEmpty() ||
-                        item.batch.batchCode.contains(q, ignoreCase = true) ||
-                        (item.product?.productName?.contains(q, ignoreCase = true) == true) ||
-                        (item.storage?.storageName?.contains(q, ignoreCase = true) == true)
+                            item.batch.batchCode.contains(q, ignoreCase = true) ||
+                            (item.product?.productName?.contains(q, ignoreCase = true) == true) ||
+                            (item.storage?.storageName?.contains(q, ignoreCase = true) == true)
                     matchesStatus && matchesQuery
                 }
 
@@ -309,6 +401,7 @@ fun StockScreen(
                     BatchCard(
                         item = item,
                         enabled = !uiState.isSubmitting,
+                        onQrClick = { qrPreviewBatchId = item.batch.batchId },
                         onMoveClick = {
                             viewModel.clearSubmitError()
                             stockOutBatchId = item.batch.batchId
@@ -338,7 +431,13 @@ fun StockScreen(
         }
     }
 
-    // Stock In Dialog
+    if (qrPreviewTarget != null) {
+        BatchQrPreviewDialog(
+            item = qrPreviewTarget,
+            onDismiss = { qrPreviewBatchId = null }
+        )
+    }
+
     if (showStockInDialog && snapshot != null) {
         StockInDialog(
             products = snapshot.products,
@@ -365,7 +464,6 @@ fun StockScreen(
         )
     }
 
-    // Stock Out / Disposal / Adjustment Dialog
     if (stockOutTarget != null) {
         StockOutDialog(
             batches = batches,
@@ -442,6 +540,7 @@ private fun StockTabs(
 private fun BatchCard(
     item: EnrichedBatch,
     enabled: Boolean,
+    onQrClick: () -> Unit,
     onMoveClick: () -> Unit
 ) {
     val unit = item.product?.unit ?: "units"
@@ -515,16 +614,98 @@ private fun BatchCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onMoveClick,
-                enabled = enabled,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Move / Out", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(
+                    onClick = onQrClick,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("QR", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                OutlinedButton(
+                    onClick = onMoveClick,
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Move / Out", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
+}
+
+@Composable
+private fun BatchQrPreviewDialog(
+    item: EnrichedBatch,
+    onDismiss: () -> Unit
+) {
+    val qrBitmap = remember(item.batch.batchCode) {
+        BatchQrCodec.generateQrBitmap(item.batch.batchCode, sizePx = 512)
+    }
+    val unit = item.product?.unit ?: "units"
+    val qtyText = item.batch.quantityRemaining.toBigDecimal().stripTrailingZeros().toPlainString()
+    val expiryLabel = remember(item.batch.expiryDate) {
+        runCatching { LocalDate.parse(item.batch.expiryDate.trim()).format(DateLabelFormat) }
+            .getOrDefault(item.batch.expiryDate)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        shape = CardShape,
+        title = { Text("Batch QR Label", fontWeight = FontWeight.Bold, color = Ink) },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (qrBitmap != null) {
+                    Surface(
+                        shape = FieldShape,
+                        border = BorderStroke(1.dp, InputBorder),
+                        color = Color.White
+                    ) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "QR code for ${item.batch.batchCode}",
+                            modifier = Modifier
+                                .size(200.dp)
+                                .padding(12.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Unable to generate QR code.",
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 13.sp
+                    )
+                }
+
+                Text(
+                    text = item.batch.batchCode,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp,
+                    color = Navy
+                )
+                Text(
+                    text = "${item.product?.productName ?: "Product #${item.batch.productId}"} · $qtyText $unit",
+                    color = Ink,
+                    fontSize = 13.sp
+                )
+                Text(
+                    text = "Zone: ${item.storage?.storageName ?: "Cold Storage"} · Exp: $expiryLabel",
+                    color = Muted,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
 }
 
 @Composable
@@ -537,7 +718,6 @@ private fun TransactionCard(
     val badgeFg = if (isIn) Color(0xFF135E3D) else Color(0xFF972D41)
     val qtyText = tx.quantity.toBigDecimal().stripTrailingZeros().toPlainString()
 
-    // Prefer embedded batch/product metadata so depleted batches keep their product name & unit.
     val productName = tx.batchInfo?.products?.productName
         ?: linkedBatch?.product?.productName
         ?: "Batch #${tx.batchId}"
@@ -618,6 +798,7 @@ private fun StockInDialog(
     }
     var referenceCode by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
+    var localScanError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val selectedProduct = products.firstOrNull { it.productId == selectedProductId } ?: products.firstOrNull()
     val selectedStorage = storages.firstOrNull { it.storageId == selectedStorageId } ?: storages.firstOrNull()
@@ -637,14 +818,15 @@ private fun StockInDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (!submitError.isNullOrBlank()) {
+                val activeError = submitError ?: localScanError
+                if (!activeError.isNullOrBlank()) {
                     Surface(
                         color = Color(0xFFFDECEF),
                         shape = FieldShape,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = submitError,
+                            text = activeError,
                             color = Color(0xFFB42332),
                             fontSize = 12.sp,
                             modifier = Modifier.padding(10.dp)
@@ -678,15 +860,30 @@ private fun StockInDialog(
                     itemLabel = { it.supplierName },
                     onSelect = { selectedSupplierId = it.supplierId }
                 )
-                OutlinedTextField(
-                    value = batchCode,
-                    onValueChange = { batchCode = it },
-                    label = { Text("Batch Code") },
-                    singleLine = true,
-                    enabled = !busy,
-                    shape = FieldShape,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = batchCode,
+                        onValueChange = { batchCode = it },
+                        label = { Text("Batch Code") },
+                        singleLine = true,
+                        enabled = !busy,
+                        shape = FieldShape,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ScanQrButton(
+                        label = "Scan",
+                        onBatchCodeScanned = {
+                            localScanError = null
+                            batchCode = it
+                        },
+                        onScanError = { localScanError = it },
+                        modifier = Modifier.heightIn(min = 54.dp)
+                    )
+                }
                 OutlinedTextField(
                     value = quantity,
                     onValueChange = { quantity = it },
@@ -750,11 +947,11 @@ private fun StockInDialog(
                         p.productId,
                         selectedSupplier?.supplierId,
                         s.storageId,
-                        batchCode,
+                        batchCode.trim(),
                         q,
                         expiryDate,
-                        referenceCode,
-                        notes
+                        referenceCode.trim().ifBlank { null },
+                        notes.trim().ifBlank { null }
                     )
                 }
             ) {
@@ -794,17 +991,31 @@ private fun StockOutDialog(
     var referenceCode by rememberSaveable(initialBatch.batch.batchId) { mutableStateOf("") }
     var notes by rememberSaveable(initialBatch.batch.batchId) { mutableStateOf("") }
 
-    val selectedBatch = batches.firstOrNull { it.batch.batchId == selectedBatchId } ?: initialBatch
-    val currentRem = selectedBatch.batch.quantityRemaining
-    val unit = selectedBatch.product?.unit ?: "units"
+    val selectedEnriched = batches.firstOrNull { it.batch.batchId == selectedBatchId } ?: initialBatch
+
+    val mappedItems = remember(batches) {
+        batches.map { eb ->
+            val parsedExp = runCatching { LocalDate.parse(eb.batch.expiryDate.trim()) }.getOrNull()
+            StockBatchItem(
+                batchId = eb.batch.batchId.toString(),
+                productId = eb.batch.productId.toString(),
+                productName = eb.product?.productName ?: "Product #${eb.batch.productId}",
+                batchCode = eb.batch.batchCode,
+                expiryDate = parsedExp,
+                quantityRemaining = eb.batch.quantityRemaining,
+                storageZone = eb.storage?.storageName.orEmpty()
+            )
+        }
+    }
+
+    val selectedMapped = mappedItems.firstOrNull { it.batchId == selectedEnriched.batch.batchId.toString() }
+    val fefoWarning = remember(selectedMapped, mappedItems, mode) {
+        selectedMapped?.let { FefoEvaluator.checkFefo(it, mappedItems, mode) }
+    }
 
     val parsedQty = quantity.trim().replace(',', '.').toDoubleOrNull()
-    val qtyValid = parsedQty != null && parsedQty.isFinite() && if (mode == "ADJUSTMENT") {
-        parsedQty >= 0.0 && parsedQty != currentRem
-    } else {
-        parsedQty > 0.0 && parsedQty <= currentRem
-    }
-    val exceedsRemaining = mode != "ADJUSTMENT" && parsedQty != null && parsedQty > currentRem
+    val qtyValid = parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0 &&
+            (mode == "ADJUSTMENT" || parsedQty <= selectedEnriched.batch.quantityRemaining)
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -830,35 +1041,41 @@ private fun StockOutDialog(
                         )
                     }
                 }
+
                 DropdownSelector(
-                    label = "Batch",
+                    label = "Target Batch",
                     items = batches,
-                    selected = selectedBatch,
+                    selected = selectedEnriched,
                     enabled = !busy,
                     itemLabel = {
-                        val remText = it.batch.quantityRemaining.toBigDecimal().stripTrailingZeros().toPlainString()
-                        "${it.product?.productName ?: "Product"} · ${it.batch.batchCode} ($remText)"
+                        val pName = it.product?.productName ?: "Product #${it.batch.productId}"
+                        "${it.batch.batchCode} · $pName (${it.batch.quantityRemaining})"
                     },
                     onSelect = { selectedBatchId = it.batch.batchId }
                 )
+
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
                         "OUT" to "Stock Out",
                         "DISPOSAL" to "Disposal",
-                        "ADJUSTMENT" to "Adjust"
-                    ).forEach { (type, label) ->
+                        "ADJUSTMENT" to "Adjustment"
+                    ).forEach { (m, label) ->
                         FilterChip(
-                            selected = mode == type,
-                            enabled = !busy,
+                            selected = mode == m,
                             onClick = {
-                                mode = type
-                                reason = when (type) {
-                                    "OUT" -> "SALE_DISPATCH"
-                                    "DISPOSAL" -> "EXPIRED"
-                                    else -> "INVENTORY_AUDIT"
+                                if (!busy) {
+                                    mode = m
+                                    reason = when (m) {
+                                        "DISPOSAL" -> "EXPIRED_SPOILED"
+                                        "ADJUSTMENT" -> "CYCLE_COUNT"
+                                        else -> "SALE_DISPATCH"
+                                    }
                                 }
                             },
                             label = { Text(label, fontSize = 12.sp) }
@@ -866,37 +1083,31 @@ private fun StockOutDialog(
                     }
                 }
 
-                if (mode == "DISPOSAL") {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Reason:", color = Muted, fontSize = 12.sp)
-                        listOf("EXPIRED" to "Expired", "SPOILED" to "Spoiled").forEach { (code, label) ->
-                            FilterChip(
-                                selected = reason == code,
-                                enabled = !busy,
-                                onClick = { reason = code },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
+                fefoWarning?.let { warning ->
+                    FefoWarningBanner(
+                        warning = warning,
+                        onSwitchToEarlierBatch = { earlier ->
+                            earlier.batchId.toLongOrNull()?.let { selectedBatchId = it }
                         }
-                    }
+                    )
                 }
 
                 OutlinedTextField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    label = { Text("Reason") },
+                    singleLine = true,
+                    enabled = !busy,
+                    shape = FieldShape,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val unit = selectedEnriched.product?.unit ?: "units"
+                val availText = selectedEnriched.batch.quantityRemaining.toBigDecimal().stripTrailingZeros().toPlainString()
+                OutlinedTextField(
                     value = quantity,
                     onValueChange = { quantity = it },
-                    label = {
-                        val remText = currentRem.toBigDecimal().stripTrailingZeros().toPlainString()
-                        Text(
-                            if (mode == "ADJUSTMENT") {
-                                "New Exact Quantity (Current: $remText $unit)"
-                            } else {
-                                "Quantity (Max: $remText $unit)"
-                            }
-                        )
-                    },
+                    label = { Text("Quantity ($unit · Avail: $availText)") },
                     singleLine = true,
                     enabled = !busy,
                     isError = quantity.isNotBlank() && !qtyValid,
@@ -904,32 +1115,6 @@ private fun StockOutDialog(
                     shape = FieldShape,
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                if (exceedsRemaining) {
-                    Text(
-                        text = "Exceeds available batch stock ($currentRem $unit).",
-                        color = MaterialTheme.colorScheme.error,
-                        fontSize = 12.sp
-                    )
-                } else if (mode == "ADJUSTMENT" && parsedQty != null && parsedQty.isFinite() && parsedQty >= 0.0) {
-                    val diff = parsedQty - currentRem
-                    val deltaHint = when {
-                        diff == 0.0 -> "Enter a quantity different from the current batch stock."
-                        diff > 0.0 -> {
-                            val d = diff.toBigDecimal().stripTrailingZeros().toPlainString()
-                            "Audit adjustment will record +$d $unit (IN)."
-                        }
-                        else -> {
-                            val d = kotlin.math.abs(diff).toBigDecimal().stripTrailingZeros().toPlainString()
-                            "Audit adjustment will record -$d $unit (OUT)."
-                        }
-                    }
-                    Text(
-                        text = deltaHint,
-                        color = if (diff == 0.0) MaterialTheme.colorScheme.error else Muted,
-                        fontSize = 12.sp
-                    )
-                }
 
                 OutlinedTextField(
                     value = referenceCode,
@@ -940,6 +1125,7 @@ private fun StockOutDialog(
                     shape = FieldShape,
                     modifier = Modifier.fillMaxWidth()
                 )
+
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -953,10 +1139,17 @@ private fun StockOutDialog(
         },
         confirmButton = {
             Button(
-                enabled = !busy && qtyValid,
+                enabled = !busy && qtyValid && reason.isNotBlank(),
                 onClick = {
                     val q = parsedQty ?: return@Button
-                    onSubmit(selectedBatch, mode, reason, q, referenceCode, notes)
+                    onSubmit(
+                        selectedEnriched,
+                        mode,
+                        reason.trim(),
+                        q,
+                        referenceCode.trim().ifBlank { null },
+                        notes.trim().ifBlank { null }
+                    )
                 }
             ) {
                 if (busy) {
@@ -966,7 +1159,7 @@ private fun StockOutDialog(
                         color = Color.White
                     )
                 } else {
-                    Text("Confirm")
+                    Text("Save Movement")
                 }
             }
         },
@@ -977,64 +1170,113 @@ private fun StockOutDialog(
 }
 
 @Composable
+private fun StockCard(
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        color = Color.White,
+        shape = CardShape,
+        border = BorderStroke(1.dp, InputBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun StatusChip(
+    label: String,
+    bg: Color,
+    fg: Color
+) {
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(8.dp)
+    ) {
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
 private fun <T> DropdownSelector(
     label: String,
     items: List<T>,
     selected: T?,
-    enabled: Boolean = true,
+    enabled: Boolean,
+    itemLabel: (T) -> String,
+    onSelect: (T) -> Unit,
     allowClear: Boolean = false,
     clearLabel: String = "None",
-    onClear: (() -> Unit)? = null,
-    itemLabel: (T) -> String,
-    onSelect: (T) -> Unit
+    onClear: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
 
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val width = maxWidth
-        OutlinedButton(
-            onClick = { expanded = true },
-            enabled = enabled && (items.isNotEmpty() || allowClear),
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
             shape = FieldShape,
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            border = BorderStroke(1.dp, InputBorder),
+            color = if (enabled) Color.White else Color(0xFFF4F6FA),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(FieldShape)
+                .clickable(enabled = enabled) { expanded = true }
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(label, color = Muted, fontSize = 10.sp)
-                Text(
-                    text = selected?.let(itemLabel) ?: if (allowClear) clearLabel else "Select $label",
-                    color = Ink,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = label, color = Muted, fontSize = 11.sp)
+                    Text(
+                        text = selected?.let(itemLabel) ?: if (allowClear) clearLabel else "Select...",
+                        color = Ink,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(text = if (expanded) "▲" else "▼", color = Muted, fontSize = 12.sp)
             }
-            Text(if (expanded) "▴" else "▾", color = Muted)
         }
+
         DropdownMenu(
             expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .width(width)
-                .heightIn(max = 260.dp)
+            onDismissRequest = { expanded = false }
         ) {
-            if (allowClear && onClear != null) {
+            if (allowClear) {
                 DropdownMenuItem(
-                    text = { Text(clearLabel, color = Muted) },
+                    text = { Text(clearLabel) },
                     onClick = {
-                        expanded = false
                         onClear()
+                        expanded = false
                     }
                 )
-                if (items.isNotEmpty()) HorizontalDivider()
             }
-            items.forEach { entry ->
+            items.forEach { item ->
                 DropdownMenuItem(
-                    text = { Text(itemLabel(entry)) },
+                    text = {
+                        Text(
+                            text = itemLabel(item),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     onClick = {
+                        onSelect(item)
                         expanded = false
-                        onSelect(entry)
                     }
                 )
             }
@@ -1042,40 +1284,10 @@ private fun <T> DropdownSelector(
     }
 }
 
-@Composable
-private fun StatusChip(text: String, bg: Color, fg: Color) {
-    Text(
-        text = text,
-        color = fg,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier
-            .background(bg, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    )
+private fun formatMytTime(raw: String): String {
+    return runCatching {
+        OffsetDateTime.parse(raw.trim()).atZoneSameInstant(MalaysiaZone).format(TimeFormat)
+    }.recoverCatching {
+        Instant.parse(raw.trim()).atZone(MalaysiaZone).format(TimeFormat)
+    }.getOrDefault(raw)
 }
-
-@Composable
-private fun StockCard(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = Color.White,
-        shape = CardShape
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content
-        )
-
-    }
-}
-
-private fun formatMytTime(raw: String): String =
-    runCatching {
-        OffsetDateTime.parse(raw).toInstant().atZone(MalaysiaZone).format(TimeFormat) + " MYT"
-    }.getOrElse {
-        runCatching {
-            Instant.parse(raw).atZone(MalaysiaZone).format(TimeFormat) + " MYT"
-        }.getOrDefault(raw)
-    }

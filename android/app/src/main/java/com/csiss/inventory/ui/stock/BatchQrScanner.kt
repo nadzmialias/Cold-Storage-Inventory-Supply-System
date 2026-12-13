@@ -11,14 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -29,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.set
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -36,14 +33,6 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.time.LocalDate
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
-
-private val icons: Any
-    get() {
-        TODO()
-    }
-
 
 object BatchQrCodec {
 
@@ -64,7 +53,7 @@ object BatchQrCodec {
                 sizePx,
                 hints
             )
-            val bitmap = createBitmap(sizePx, sizePx)
+            val bitmap = createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             for (x in 0 until sizePx) {
                 for (y in 0 until sizePx) {
                     bitmap[x, y] = if (bitMatrix[x, y]) Color.BLACK else Color.WHITE
@@ -168,13 +157,7 @@ fun ScanQrButton(
         },
         modifier = modifier
     ) {
-        Icon(
-            imageVector = Icons.Outlined.QrCodeScanner,
-            contentDescription = label,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(label)
+        Text(text = label, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -192,15 +175,8 @@ fun FefoWarningBanner(
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Outlined.WarningAmber,
-                    contentDescription = "FEFO Warning",
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "FEFO Warning: Earlier Expiring Batch Available",
+                    text = "!  FEFO Warning: Earlier Expiring Batch Available",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer
