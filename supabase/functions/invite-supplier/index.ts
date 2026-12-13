@@ -3,6 +3,8 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const USERNAME_REGEX = /^[A-Za-z0-9._-]{3,40}$/;
 const AUTH_CALLBACK_URL = "com.csiss.inventory://auth/callback";
+const CSISS_PROJECT_HOST = "zujynwdptdmnopfhbuxn.supabase.co";
+const CSISS_SUPPLIER_SETUP_URL = "https://csiss-supplier-setup.csiss-supplier-setup.workers.dev/";
 
 interface InviteSupplierRequest {
   supplier_name?: unknown;
@@ -239,9 +241,20 @@ Deno.serve(async (req: Request) => {
     const fullName = contactPerson.length > 0 ? contactPerson : supplierName;
 
     // 4. Send invitation email (do NOT store role in user-editable user_metadata)
+    const setupUrl = Deno.env.get("CSISS_SUPPLIER_SETUP_URL")?.trim() ||
+      (new URL(supabaseUrl).hostname === CSISS_PROJECT_HOST ? CSISS_SUPPLIER_SETUP_URL : undefined);
+    let redirectTo = AUTH_CALLBACK_URL;
+    if (setupUrl) {
+      const url = new URL(setupUrl);
+      if (url.protocol !== "https:" || url.username || url.password || url.hash || url.search) {
+        throw new Error("CSISS_SUPPLIER_SETUP_URL must be a clean HTTPS page URL.");
+      }
+      redirectTo = url.href;
+    }
+
     const { data: inviteData, error: inviteError } =
       await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
-        redirectTo: AUTH_CALLBACK_URL,
+        redirectTo,
         data: {
           full_name: fullName,
           username,
