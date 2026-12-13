@@ -198,6 +198,7 @@ class AlertRepository {
         alertType: String,
         title: String,
         message: String
+
     ): Boolean = withContext(Dispatchers.IO) {
         for (candidateStatus in listOf("OPEN", "ACTIVE", "UNREAD")) {
             val success = runCatching {

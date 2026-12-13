@@ -44,6 +44,7 @@ private val icons: Any
         TODO()
     }
 
+
 object BatchQrCodec {
 
     fun generateQrBitmap(

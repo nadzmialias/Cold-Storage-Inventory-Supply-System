@@ -292,6 +292,7 @@ class StockRepository {
         expiryDate: String,
         referenceCode: String?,
         notes: String?
+
     ): StockTransaction = withContext(Dispatchers.IO) {
         require(quantity.isFinite() && quantity > 0.0) { "Quantity must be greater than zero." }
         val trimmedCode = batchCode.trim()

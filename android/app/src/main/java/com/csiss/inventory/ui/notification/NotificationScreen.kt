@@ -412,6 +412,7 @@ private fun formatAlertTime(raw: String): String =
 
         OffsetDateTime.parse(raw).toInstant().atZone(MalaysiaZone).format(TimeFormat) + " MYT"
     }.getOrElse {
+
         runCatching {
             Instant.parse(raw).atZone(MalaysiaZone).format(TimeFormat) + " MYT"
         }.getOrDefault(raw)

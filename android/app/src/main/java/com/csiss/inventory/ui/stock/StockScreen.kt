@@ -1067,6 +1067,7 @@ private fun StockCard(content: @Composable ColumnScope.() -> Unit) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
+
     }
 }
 
