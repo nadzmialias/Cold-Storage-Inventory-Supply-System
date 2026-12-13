@@ -409,6 +409,7 @@ private fun AlertCard(
 
 private fun formatAlertTime(raw: String): String =
     runCatching {
+
         OffsetDateTime.parse(raw).toInstant().atZone(MalaysiaZone).format(TimeFormat) + " MYT"
     }.getOrElse {
         runCatching {

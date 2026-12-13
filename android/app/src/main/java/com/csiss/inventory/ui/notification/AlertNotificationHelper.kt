@@ -19,6 +19,7 @@ object AlertNotificationHelper {
         if (openAlerts.isEmpty() || openAlerts.size == lastNotifiedCount) return
         lastNotifiedCount = openAlerts.size
 
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,

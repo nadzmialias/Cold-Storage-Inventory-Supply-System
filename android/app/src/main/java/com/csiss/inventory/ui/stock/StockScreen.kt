@@ -1,5 +1,6 @@
 package com.csiss.inventory.ui.stock
 
+import android.annotation.SuppressLint
 import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -57,10 +58,8 @@ private val TimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Local
 private val DateLabelFormat = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 private val BatchStampFormat = DateTimeFormatter.ofPattern("yyyyMMdd-HHmm", Locale.ENGLISH)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StockScreen(
-    currentUserId: String? = null,
     modifier: Modifier = Modifier,
     viewModel: StockViewModel = viewModel()
 ) {
@@ -776,6 +775,7 @@ private fun StockInDialog(
     )
 }
 
+@SuppressLint("AutoboxingStateCreation")
 @Composable
 private fun StockOutDialog(
     batches: List<EnrichedBatch>,
@@ -1008,6 +1008,7 @@ private fun <T> DropdownSelector(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
             }
             Text(if (expanded) "▴" else "▾", color = Muted)
         }
