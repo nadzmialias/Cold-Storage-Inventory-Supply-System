@@ -47,6 +47,7 @@ object AlertNotificationHelper {
             "${topAlert.title} (+${openAlerts.size - 1} more active alerts require attention)"
         }
 
+
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("⚠️ CSISS Alert (${openAlerts.size} Active)")
@@ -56,6 +57,7 @@ object AlertNotificationHelper {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .build()
+
 
         NotificationManagerCompat.from(context).notify(1001, notification)
     }

@@ -1,5 +1,6 @@
 package com.csiss.inventory.ui.stock
 
+import android.annotation.SuppressLint
 import android.app.DatePickerDialog
 import android.content.ContentValues
 import android.content.Context
@@ -61,11 +62,11 @@ private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
 private val TimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.ENGLISH)
 private val DateLabelFormat = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
-@OptIn(ExperimentalMaterial3Api::class)
+
 @Composable
 fun StockScreen(
     currentUserId: String? = null,
-    modifier: Modifier = Modifier
+    @SuppressLint("ModifierParameter") modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val repository = remember { StockRepository() }
@@ -1138,13 +1139,12 @@ private fun exportMovementsCsv(
 ): String? = runCatching {
     val fileName = "CSISS_Stock_Movements_${LocalDate.now(MalaysiaZone)}.csv"
     val csv = buildString {
-        appendLine("movement_id,batch_id,transaction_type,reason,quantity,reference_code,notes,recorded_at")
-        for (tx in transactions) {
-            val safeNotes = tx.notes.orEmpty().replace(",", " ")
-            val safeRef = tx.referenceCode.orEmpty().replace(",", " ")
+        for ((movementId, batchId, _, transactionType, reason, quantity, referenceCode, notes, recordedAt) in transactions) {
+            val safeNotes = notes.orEmpty().replace(",", " ")
+            val safeRef = referenceCode.orEmpty().replace(",", " ")
             appendLine(
-                "${tx.movementId},${tx.batchId},${tx.transactionType},${tx.reason.orEmpty()}," +
-                        "${tx.quantity},$safeRef,$safeNotes,${tx.recordedAt}"
+                "$movementId,$batchId,$transactionType,${reason.orEmpty()}," +
+                        "$quantity,$safeRef,$safeNotes,$recordedAt"
             )
         }
     }
@@ -1165,5 +1165,6 @@ private fun exportMovementsCsv(
         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         File(dir, fileName).writeText(csv)
     }
+
     fileName
 }.getOrNull()
