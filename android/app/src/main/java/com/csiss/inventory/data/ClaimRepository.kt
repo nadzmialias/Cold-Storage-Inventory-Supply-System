@@ -4,29 +4,29 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
-// ─────────────────────────────────────────────────────────────────────────────
-// DATA MODELS
-// ─────────────────────────────────────────────────────────────────────────────
-
 @Serializable
 data class ClaimProduct(
     val id: Long,
     val name: String,
-    val code: String,
-    val category: String,
-    val unit: String
+    val code: String = "",
+    val category: String = "",
+    val unit: String = "",
+    val active: Boolean = true
 )
 
 @Serializable
 data class ClaimSupplier(
     val id: Long,
-    val name: String
+    val name: String,
+    val active: Boolean = true
 )
 
 @Serializable
@@ -34,18 +34,32 @@ data class ClaimBatch(
     val id: Long,
     val batchCode: String,
     val productId: Long,
-    val supplierId: Long,
-    val quantityRemaining: Double,
+    val supplierId: Long? = null,
+    val quantityRemaining: Double = 0.0,
+    val quantityReceived: Double? = null,
     val expiryDate: String? = null
+)
+
+@Serializable
+data class ClaimReceipt(
+    val movementId: Long,
+    val batchId: Long,
+    val batchCode: String = "",
+    val productId: Long,
+    val supplierId: Long,
+    val quantity: Double,
+    val referenceCode: String? = null,
+    val createdAt: String = ""
 )
 
 @Serializable
 data class ClaimOptions(
     val userId: String,
     val role: String,
-    val products: List<ClaimProduct>,
-    val suppliers: List<ClaimSupplier>,
-    val batches: List<ClaimBatch>
+    val products: List<ClaimProduct> = emptyList(),
+    val suppliers: List<ClaimSupplier> = emptyList(),
+    val batches: List<ClaimBatch> = emptyList(),
+    val receipts: List<ClaimReceipt> = emptyList()
 )
 
 @Serializable
@@ -85,44 +99,45 @@ data class ClaimHistory(
 @Serializable
 private data class ClaimRequester(val name: String? = null)
 
-// ─────────────────────────────────────────────────────────────────────────────
-// REPOSITORY
-// ─────────────────────────────────────────────────────────────────────────────
-
 class ClaimRepository(private val client: SupabaseClient) {
 
-    /** Load dropdown options (products, suppliers, batches) + current user info */
-    suspend fun options(): ClaimOptions =
+    /** Load dropdown options (products, suppliers, batches, eligible receipts) + current user info. */
+    suspend fun options(): ClaimOptions = withContext(Dispatchers.IO) {
         client.postgrest.rpc("supplier_claim_options")
             .decodeAs()
+    }
 
-    /** Load all claims (staff/admin: all; supplier: filtered by RLS) */
-    suspend fun claims(): List<SupplierClaim> =
+    /** Load all claims visible to the signed-in user (Staff/Admin: all; Supplier: own via RLS). */
+    suspend fun claims(): List<SupplierClaim> = withContext(Dispatchers.IO) {
         client.from("supplier_claims")
-            .select()
+            .select {
+                order("id", Order.DESCENDING)
+            }
             .decodeList<SupplierClaim>()
-            .sortedByDescending { it.id }
+    }
 
-    /** Get display name of the person who created a claim */
-    suspend fun requesterName(claimId: Long): String? =
+    /** Get display name of the person who filed a claim. */
+    suspend fun requesterName(claimId: Long): String? = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
             "supplier_claim_requester",
             buildJsonObject {
                 put("p_claim_id", JsonPrimitive(claimId))
             }
         ).decodeAs<ClaimRequester>().name
+    }
 
-    /** Load audit history for one claim */
-    suspend fun history(claimId: Long): List<ClaimHistory> =
+    /** Load audit history for one claim, newest first. */
+    suspend fun history(claimId: Long): List<ClaimHistory> = withContext(Dispatchers.IO) {
         client.from("supplier_claim_history")
             .select {
                 filter { eq("claim_id", claimId) }
                 order("changed_at", Order.DESCENDING)
             }
             .decodeList()
+    }
 
     /**
-     * Create a new claim (claimId = null) or update an existing one (claimId != null).
+     * Create a new claim (claimId = null) or update an existing PENDING claim (claimId != null).
      * Returns the saved claim's ID.
      */
     suspend fun save(
@@ -136,7 +151,7 @@ class ClaimRepository(private val client: SupabaseClient) {
         reasonDescription: String,
         evidenceUrl: String?,
         priority: String
-    ): Long =
+    ): Long = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
             "supplier_claim_save",
             buildJsonObject {
@@ -152,11 +167,12 @@ class ClaimRepository(private val client: SupabaseClient) {
                 put("p_evidence", evidenceUrl?.let { JsonPrimitive(it) } ?: JsonNull)
             }
         ).decodeAs()
+    }
 
     /**
-     * Move a claim to a new status.
-     * [reference] is used for REFUND_ISSUED (credit ref) or CLOSED REPLACEMENT (stock-in movement_id as string).
-     * [receiptId] links the stock-in transaction when closing a REPLACEMENT claim.
+     * Transition a claim to a new status.
+     * [reference] carries courier tracking ref (DISPATCHED) or credit note/bank ref (REFUND_ISSUED / CLOSED REFUND).
+     * [receiptId] links the validated Stock-In Purchase Receipt movement when closing a REPLACEMENT claim.
      */
     suspend fun transition(
         claimId: Long,
@@ -164,7 +180,7 @@ class ClaimRepository(private val client: SupabaseClient) {
         note: String? = null,
         reference: String? = null,
         receiptId: Long? = null
-    ) {
+    ) = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
             "supplier_claim_transition",
             buildJsonObject {
@@ -175,5 +191,6 @@ class ClaimRepository(private val client: SupabaseClient) {
                 put("p_receipt_id", receiptId?.let { JsonPrimitive(it) } ?: JsonNull)
             }
         )
+        Unit
     }
 }

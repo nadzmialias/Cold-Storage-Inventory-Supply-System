@@ -1,15 +1,13 @@
 package com.csiss.inventory.ui.supplier
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,20 +22,18 @@ internal fun SupplierList(
     onSearch: (String) -> Unit,
     onAdd: (() -> Unit)?,
     onSelect: (Long) -> Unit,
-    onRefresh: () -> Unit,
     isRefreshing: Boolean,
     hasLoadedData: Boolean
 ) {
-    // Client-side filtering keeps full stats card constant
     val filtered = if (search.isBlank()) {
         suppliers
     } else {
         val query = search.trim().lowercase()
         suppliers.filter { s ->
             s.name.lowercase().contains(query) ||
-                    s.contactPerson.lowercase().contains(query) ||
-                    s.phone.lowercase().contains(query) ||
-                    s.email.lowercase().contains(query)
+                s.contactPerson.lowercase().contains(query) ||
+                s.phone.lowercase().contains(query) ||
+                s.email.lowercase().contains(query)
         }
     }
 
@@ -55,7 +51,6 @@ internal fun SupplierList(
         ),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Title & Refresh
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -69,7 +64,7 @@ internal fun SupplierList(
                     Text(
                         text = "SUPPLIER CATALOGUE",
                         color = Color(0xFF718198),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp
                     )
@@ -83,7 +78,6 @@ internal fun SupplierList(
             }
         }
 
-        // Stats Card (always full numbers)
         item {
             SummaryStatsCard(
                 stats = listOf(
@@ -95,8 +89,6 @@ internal fun SupplierList(
             )
         }
 
-
-        // Search Bar
         item {
             SupplierField(
                 value = search,
@@ -105,7 +97,6 @@ internal fun SupplierList(
             )
         }
 
-        // + Add New Supplier Button (Admin only)
         if (onAdd != null) {
             item {
                 PrimaryButton(
@@ -115,7 +106,6 @@ internal fun SupplierList(
             }
         }
 
-        // Section header
         item {
             Text(
                 text = "Suppliers (${filtered.size})",
@@ -125,7 +115,7 @@ internal fun SupplierList(
             )
         }
 
-        if (filtered.isEmpty() && !isRefreshing) {
+        if (filtered.isEmpty() && !isRefreshing && hasLoadedData) {
             item {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -133,7 +123,11 @@ internal fun SupplierList(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "No suppliers found",
+                        text = if (search.isNotBlank()) {
+                            "No suppliers match \"${search.trim()}\""
+                        } else {
+                            "No suppliers found"
+                        },
                         color = Muted,
                         modifier = Modifier.padding(24.dp),
                         fontSize = 13.sp
@@ -142,47 +136,11 @@ internal fun SupplierList(
             }
         }
 
-        // List of Suppliers (includes both active and inactive)
-        itemsIndexed(filtered, key = { _, s -> s.id }) { index, supplier ->
+        items(filtered, key = { it.id }) { supplier ->
             SupplierCard(
                 supplier = supplier,
-                index = index,
                 onClick = { onSelect(supplier.id) }
             )
         }
     }
-}
-
-@Composable
-private fun SupplierSummary(label: String, count: Int, color: Color, modifier: Modifier) {
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = count.toString(),
-            color = color,
-            fontWeight = FontWeight.Bold,
-            fontSize = 26.sp
-        )
-        Text(
-            text = label,
-            color = Color(0xFFC4B5FD),
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-private fun VerticalDivider() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(40.dp)
-            .background(Color(0xFF7C3AED))
-    )
 }

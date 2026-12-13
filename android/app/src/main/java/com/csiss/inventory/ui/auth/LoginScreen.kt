@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -96,13 +97,14 @@ fun LoginScreen() {
     }
 
     var email by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showForgotPassword by rememberSaveable { mutableStateOf(false) }
 
-    val canLogin = email.isNotBlank() && password.isNotBlank() && !loading
+    val emailValid = EMAIL_REGEX.matches(email.trim())
+    val canLogin = emailValid && password.isNotBlank() && !loading
 
     val login: () -> Unit = {
         if (canLogin) {
@@ -252,6 +254,12 @@ fun LoginScreen() {
                             },
                             singleLine = true,
                             enabled = !loading,
+                            isError = email.isNotBlank() && !emailValid,
+                            supportingText = if (email.isNotBlank() && !emailValid) {
+                                { Text("Enter a valid email address.") }
+                            } else {
+                                null
+                            },
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next
@@ -319,7 +327,7 @@ fun LoginScreen() {
                                     onClick = { showForgotPassword = true },
                                     enabled = !loading,
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                    modifier = Modifier.heightIn(min = 36.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Text(
                                         text = "Forgot password?",
@@ -486,8 +494,12 @@ private fun LoginBrandHeader(collapseProgress: Float) {
                 color = HeaderSubtitle,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .offset(x = 24.dp, y = 115.dp + subtitleSlideUp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .offset(y = 115.dp + subtitleSlideUp)
                     .graphicsLayer { alpha = subtitleAlpha }
             )
         }
@@ -649,8 +661,8 @@ private fun ForgotPasswordDialog(
     val focusManager = LocalFocusManager.current
     var resetEmail by rememberSaveable { mutableStateOf(initialEmail.trim()) }
     var sending by remember { mutableStateOf(false) }
-    var sent by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var sent by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
 
     val emailValid = EMAIL_REGEX.matches(resetEmail.trim())
 

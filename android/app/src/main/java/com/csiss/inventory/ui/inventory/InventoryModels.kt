@@ -1,16 +1,12 @@
 package com.csiss.inventory.ui.inventory
 
 import android.net.Uri
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
-import io.github.jan.supabase.storage.storage
 import java.time.LocalDate
 
 internal data class Product(
     val id: Long,
+    val code: String = "",
     val name: String,
     val category: String,
     val quantity: Double,

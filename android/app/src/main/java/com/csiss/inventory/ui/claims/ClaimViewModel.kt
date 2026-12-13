@@ -1,0 +1,326 @@
+package com.csiss.inventory.ui.claims
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.csiss.inventory.data.ClaimHistory
+import com.csiss.inventory.data.ClaimOptions
+import com.csiss.inventory.data.ClaimRepository
+import com.csiss.inventory.data.SupabaseClientProvider
+import com.csiss.inventory.data.SupplierClaim
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+sealed interface ClaimEvent {
+    data class ClaimSaved(val claimId: Long, val isNew: Boolean) : ClaimEvent
+    data class ClaimTransitioned(val newStatus: String) : ClaimEvent
+}
+
+data class ClaimDetailState(
+    val claimId: Long? = null,
+    val history: List<ClaimHistory> = emptyList(),
+    val requesterName: String? = null,
+    val isLoading: Boolean = false,
+    val error: String? = null
+)
+
+data class ClaimUiState(
+    val options: ClaimOptions? = null,
+    val claims: List<SupplierClaim> = emptyList(),
+    val isLoading: Boolean = false,
+    val hasLoaded: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val loadError: String? = null,
+    val formError: String? = null,
+    val actionError: String? = null,
+    val message: String? = null,
+    val detail: ClaimDetailState = ClaimDetailState(),
+    val event: ClaimEvent? = null
+) {
+    val pendingCount: Int
+        get() = claims.count { it.status == "PENDING" }
+
+    val inProgressCount: Int
+        get() = claims.count {
+            it.status in setOf("APPROVED", "PROCESSING", "DISPATCHED", "DELIVERED", "REFUND_ISSUED")
+        }
+
+    val closedCount: Int
+        get() = claims.count {
+            it.status in setOf("CLOSED", "REJECTED", "CANCELLED")
+        }
+
+    val isSupplier: Boolean get() = options?.role == "SUPPLIER"
+    val isAdmin: Boolean get() = options?.role == "ADMIN"
+    val isStaffOrAdmin: Boolean get() = options?.role in setOf("STAFF", "ADMIN")
+
+    fun canEditOrCancel(claim: SupplierClaim): Boolean {
+        if (claim.status != "PENDING") return false
+        if (isAdmin) return true
+        return isStaffOrAdmin && options?.userId != null && claim.createdBy == options.userId
+    }
+}
+
+class ClaimViewModel(
+    private val repo: ClaimRepository = ClaimRepository(SupabaseClientProvider.client)
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ClaimUiState())
+    val uiState: StateFlow<ClaimUiState> = _uiState.asStateFlow()
+
+    private var loadJob: Job? = null
+    private var detailJob: Job? = null
+    private var initialLoadTriggered = false
+
+    fun loadIfNeeded() {
+        if (!initialLoadTriggered) {
+            initialLoadTriggered = true
+            load()
+        }
+    }
+
+    fun load() {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, loadError = null) }
+            try {
+                val (loadedOptions, loadedClaims) = coroutineScope {
+                    val optionsDeferred = async { repo.options() }
+                    val claimsDeferred = async { repo.claims() }
+                    optionsDeferred.await() to claimsDeferred.await()
+                }
+                _uiState.update {
+                    it.copy(
+                        options = loadedOptions,
+                        claims = loadedClaims,
+                        isLoading = false,
+                        hasLoaded = true,
+                        loadError = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ClaimLoad", "Failed to load claims", e)
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        loadError = friendlyError(
+                            e,
+                            "Couldn't load supplier claims. Check your connection and pull to refresh."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadClaimDetail(claimId: Long) {
+        detailJob?.cancel()
+        _uiState.update {
+            it.copy(
+                detail = ClaimDetailState(
+                    claimId = claimId,
+                    isLoading = true
+                )
+            )
+        }
+        detailJob = viewModelScope.launch {
+            try {
+                val (historyList, requester) = coroutineScope {
+                    val historyDeferred = async { repo.history(claimId) }
+                    val requesterDeferred = async {
+                        try {
+                            repo.requesterName(claimId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("ClaimDetail", "Failed to fetch requester name", e)
+                            null
+                        }
+                    }
+                    historyDeferred.await() to requesterDeferred.await()
+                }
+                _uiState.update { state ->
+                    if (state.detail.claimId != claimId) {
+                        state
+                    } else {
+                        state.copy(
+                            detail = ClaimDetailState(
+                                claimId = claimId,
+                                history = historyList,
+                                requesterName = requester,
+                                isLoading = false,
+                                error = null
+                            )
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ClaimDetail", "Failed to load claim history", e)
+                _uiState.update { state ->
+                    if (state.detail.claimId != claimId) {
+                        state
+                    } else {
+                        state.copy(
+                            detail = state.detail.copy(
+                                isLoading = false,
+                                error = "Unable to load status history."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearDetail() {
+        detailJob?.cancel()
+        _uiState.update { it.copy(detail = ClaimDetailState()) }
+    }
+
+    fun save(
+        claimId: Long?,
+        productId: Long,
+        supplierId: Long,
+        batchId: Long?,
+        qty: Double,
+        claimType: String,
+        reasonCat: String,
+        reasonDesc: String,
+        evidenceUrl: String?,
+        priority: String
+    ) {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, formError = null) }
+            try {
+                val savedId = repo.save(
+                    claimId = claimId,
+                    productId = productId,
+                    supplierId = supplierId,
+                    batchId = batchId,
+                    affectedQuantity = qty,
+                    claimType = claimType,
+                    reasonCategory = reasonCat,
+                    reasonDescription = reasonDesc,
+                    evidenceUrl = evidenceUrl,
+                    priority = priority
+                )
+                val isNew = claimId == null
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        formError = null,
+                        message = if (isNew) "Claim submitted." else "Claim updated.",
+                        event = ClaimEvent.ClaimSaved(savedId, isNew)
+                    )
+                }
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ClaimSave", "Failed to save claim", e)
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        formError = friendlyError(
+                            e,
+                            "Unable to save claim. Check your details and try again."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun transition(
+        claimId: Long,
+        newStatus: String,
+        note: String? = null,
+        reference: String? = null,
+        receiptId: Long? = null
+    ) {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, actionError = null) }
+            try {
+                repo.transition(
+                    claimId = claimId,
+                    newStatus = newStatus,
+                    note = note,
+                    reference = reference,
+                    receiptId = receiptId
+                )
+                val friendlyStatus = newStatus.replace('_', ' ').lowercase()
+                    .replaceFirstChar { it.uppercase() }
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        actionError = null,
+                        message = "Claim updated to $friendlyStatus.",
+                        event = ClaimEvent.ClaimTransitioned(newStatus)
+                    )
+                }
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ClaimTransition", "Failed to transition claim $claimId -> $newStatus", e)
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        actionError = friendlyError(
+                            e,
+                            "Unable to update claim status. Please try again."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearFormError() {
+        _uiState.update { it.copy(formError = null) }
+    }
+
+    fun clearActionError() {
+        _uiState.update { it.copy(actionError = null) }
+    }
+
+    fun clearMessage() {
+        _uiState.update { it.copy(message = null) }
+    }
+
+    fun consumeEvent() {
+        _uiState.update { it.copy(event = null) }
+    }
+
+    private fun friendlyError(e: Exception, fallback: String): String {
+        val raw = e.message.orEmpty()
+            .substringBefore("URL:")
+            .substringBefore("Headers:")
+            .substringBefore("\n")
+            .trim()
+        return if (
+            raw.isNotEmpty() &&
+            raw.length <= 220 &&
+            !raw.contains("http://", ignoreCase = true) &&
+            !raw.contains("https://", ignoreCase = true) &&
+            !raw.contains("Exception")
+        ) {
+            raw
+        } else {
+            fallback
+        }
+    }
+}

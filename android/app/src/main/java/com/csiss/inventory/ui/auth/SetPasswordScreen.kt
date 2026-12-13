@@ -1,22 +1,29 @@
-
 package com.csiss.inventory.ui.auth
 
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.csiss.inventory.data.Authentication
+import com.csiss.inventory.data.PendingPasswordSetupGuard
 import com.csiss.inventory.data.SupabaseClientProvider
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -34,10 +41,10 @@ fun SetPasswordScreen(
     onFinished: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val auth = remember {
-        SupabaseClientProvider.client.auth
-    }
+    val auth = remember { SupabaseClientProvider.client.auth }
+    val authRepository = remember { Authentication() }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
 
     val scope = rememberCoroutineScope()
     val sessionStatus by auth.sessionStatus.collectAsState()
@@ -53,8 +60,8 @@ fun SetPasswordScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     val validPassword =
-        password.length >= 8 &&
-                password == confirmPassword
+        password.trim().length >= 8 &&
+            password == confirmPassword
 
     Column(
         modifier = Modifier
@@ -108,7 +115,10 @@ fun SetPasswordScreen(
 
         OutlinedTextField(
             value = password,
-            onValueChange = { password = it },
+            onValueChange = {
+                password = it
+                error = null
+            },
             label = { Text("New password") },
             singleLine = true,
             enabled = !saving,
@@ -120,26 +130,40 @@ fun SetPasswordScreen(
                 },
             trailingIcon = {
                 TextButton(
-                    onClick = {
-                        showPassword = !showPassword
-                    }
+                    onClick = { showPassword = !showPassword },
+                    enabled = !saving
                 ) {
                     Text(if (showPassword) "Hide" else "Show")
                 }
             },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+            ),
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         )
 
         OutlinedTextField(
             value = confirmPassword,
-            onValueChange = { confirmPassword = it },
+            onValueChange = {
+                confirmPassword = it
+                error = null
+            },
             label = { Text("Confirm password") },
             singleLine = true,
             enabled = !saving,
-            visualTransformation = PasswordVisualTransformation(),
+            visualTransformation =
+                if (showPassword) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
             isError = confirmPassword.isNotEmpty() &&
-                    password != confirmPassword,
+                password != confirmPassword,
             supportingText = {
                 if (
                     confirmPassword.isNotEmpty() &&
@@ -148,6 +172,13 @@ fun SetPasswordScreen(
                     Text("Passwords do not match.")
                 }
             },
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() }
+            ),
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         )
@@ -160,40 +191,40 @@ fun SetPasswordScreen(
 
         Button(
             onClick = {
+                focusManager.clearFocus()
                 scope.launch {
                     saving = true
                     error = null
 
                     try {
-
                         val newPassword = password
-
                         auth.updateUser {
                             this.password = newPassword
                         }
-
-
-                        // Clear the temporary callback session before returning to sign in.
-                        auth.signOut()
-
-                        Toast.makeText(
-                            context,
-                            if (isPasswordReset) {
-                                "Password updated. Sign in with your new password."
-                            } else {
-                                "Password saved. You can now sign in."
-                            },
-                            Toast.LENGTH_LONG
-                        ).show()
-
-                        onFinished()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         error = friendlyPasswordError(e, isPasswordReset)
-                    } finally {
                         saving = false
+                        return@launch
                     }
+
+                    // Password is already saved — clear temporary session safely.
+                    authRepository.signOut()
+                    PendingPasswordSetupGuard.clear(context)
+
+                    Toast.makeText(
+                        context,
+                        if (isPasswordReset) {
+                            "Password updated. Sign in with your new password."
+                        } else {
+                            "Password saved. You can now sign in."
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+
+                    saving = false
+                    onFinished()
                 }
             },
             enabled = validPassword && correctSession && !saving,
@@ -285,5 +316,3 @@ private fun friendlyPasswordError(e: Exception, isPasswordReset: Boolean): Strin
             }
     }
 }
-
-

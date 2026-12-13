@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 
-private val RefreshContainerLight = Color(0xFFE9DDF7)
+private val RefreshContainerLight = Color(0xFFE7EFF9)
 private val RefreshIconDark = Color(0xFF132945)
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -69,6 +69,33 @@ android {
     }
 }
 
+abstract class VerifySupabaseConfigTask : DefaultTask() {
+    @get:Input
+    abstract val supabaseUrl: Property<String>
+
+    @get:Input
+    abstract val supabaseKey: Property<String>
+
+    @TaskAction
+    fun verify() {
+        if (supabaseUrl.get().isBlank() || supabaseKey.get().isBlank()) {
+            throw GradleException(
+                "Missing SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY in android/local.properties. " +
+                    "Copy android/local.properties.example to android/local.properties and fill in your credentials."
+            )
+        }
+    }
+}
+
+tasks.register<VerifySupabaseConfigTask>("verifySupabaseConfig") {
+    supabaseUrl.set(localProperties.getProperty("SUPABASE_URL", ""))
+    supabaseKey.set(localProperties.getProperty("SUPABASE_PUBLISHABLE_KEY", ""))
+}
+
+tasks.named("preBuild") {
+    dependsOn("verifySupabaseConfig")
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)

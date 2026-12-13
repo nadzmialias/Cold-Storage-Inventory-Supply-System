@@ -1,21 +1,31 @@
 package com.csiss.inventory.data
 
 import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import com.csiss.inventory.ui.inventory.Product
-import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
+
+private const val MAX_UPLOAD_DIMENSION = 1024
+private const val MAX_UPLOAD_BYTES = 2 * 1024 * 1024 // 2 MB cap after compression
+private const val UPLOAD_JPEG_QUALITY = 85
 
 @Serializable
 internal data class CategoryOption(
@@ -46,6 +56,7 @@ private data class NewProductRow(
 @Serializable
 private data class ProductRow(
     @SerialName("product_id") val id: Long,
+    @SerialName("product_code") val code: String? = null,
     @SerialName("product_name") val name: String?,
     @SerialName("is_active") val isActive: Boolean,
     val category: String?,
@@ -54,22 +65,16 @@ private data class ProductRow(
     val description: String? = null,
     @SerialName("min_stock_level") val minimum: Double?,
     @SerialName("inventory_batches")
-    val batches: List<InventoryBatchRow>
+    val batches: List<InventoryBatchRow> = emptyList()
 )
 
 @Serializable
 private data class InventoryBatchRow(
     @SerialName("quantity_remaining") val quantity: Double?,
     @SerialName("expiry_date") val expiry: String?,
-    @SerialName("stock_transactions") val movements: List<InventoryMovementRow> = emptyList(),
     val suppliers: BatchSupplierRow? = null,
     @SerialName("storage_areas")
     val storageArea: BatchStorageRow? = null
-)
-
-@Serializable
-private data class InventoryMovementRow(
-    @SerialName("movement_id") val id: Long
 )
 
 @Serializable
@@ -82,100 +87,214 @@ private data class BatchStorageRow(
     @SerialName("storage_name") val name: String? = null
 )
 
-internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Product> {
-    val rows = SupabaseClientProvider.client
-        .from("products")
-        .select(
-            columns = Columns.raw(
-                """
-                product_id,
-                product_name,
-                is_active,
-                category,
-                unit,
-                min_stock_level,
-                image_path,
-                description,
-                inventory_batches(
-                    quantity_remaining,
-                    expiry_date,
-                    stock_transactions(movement_id),
-                    suppliers(supplier_name),
-                    storage_areas(storage_name)
+internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Product> =
+    withContext(Dispatchers.IO) {
+        val rows = SupabaseClientProvider.client
+            .from("products")
+            .select(
+                columns = Columns.raw(
+                    """
+                    product_id,
+                    product_code,
+                    product_name,
+                    is_active,
+                    category,
+                    unit,
+                    min_stock_level,
+                    image_path,
+                    description,
+                    inventory_batches(
+                        quantity_remaining,
+                        expiry_date,
+                        suppliers(supplier_name),
+                        storage_areas(storage_name)
+                    )
+                    """.trimIndent()
                 )
-                """.trimIndent()
-            )
-        ) {
-            filter {
-                if (active != null) eq("is_active", active)
-            }
-        }
-        .decodeList<ProductRow>()
-
-    return rows.map { row ->
-        val batchesWithStock = row.batches.filter {
-            (it.quantity ?: 0.0) > 0.0
-        }
-
-        Product(
-            id = row.id,
-            isActive = row.isActive,
-            hasBatches = row.batches.isNotEmpty(),
-            hasHistory = row.batches.any { it.movements.isNotEmpty() },
-            name = row.name.orEmpty().ifBlank {
-                "Unnamed product"
-            },
-            category = row.category.orEmpty(),
-            quantity = batchesWithStock.sumOf {
-                it.quantity ?: 0.0
-            },
-            unit = row.unit.orEmpty(),
-            expiry = batchesWithStock.mapNotNull { batch ->
-                batch.expiry?.let {
-                    LocalDate.parse(it)
+            ) {
+                filter {
+                    if (active != null) eq("is_active", active)
                 }
-            }.minOrNull(),
-            minimum = row.minimum ?: 0.0,
-            imagePath = row.imagePath,
-            description = row.description.orEmpty(),
-            storage = batchesWithStock
-                .mapNotNull { it.storageArea?.name }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(", "),
-            supplier = batchesWithStock
-                .mapNotNull { it.suppliers?.name }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(", ")
-        )
+            }
+            .decodeList<ProductRow>()
+
+        rows.map { row ->
+            val batchesWithStock = row.batches.filter {
+                (it.quantity ?: 0.0) > 0.0
+            }
+
+            Product(
+                id = row.id,
+                code = row.code.orEmpty(),
+                isActive = row.isActive,
+                hasBatches = row.batches.isNotEmpty(),
+                // Stock movements always belong to a batch (FK NOT NULL), so hasBatches covers history.
+                hasHistory = row.batches.isNotEmpty(),
+                name = row.name.orEmpty().ifBlank { "Unnamed product" },
+                category = row.category.orEmpty(),
+                quantity = batchesWithStock.sumOf { it.quantity ?: 0.0 },
+                unit = row.unit.orEmpty(),
+                expiry = batchesWithStock.mapNotNull { batch ->
+                    batch.expiry
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { raw -> runCatching { LocalDate.parse(raw) }.getOrNull() }
+                }.minOrNull(),
+                minimum = row.minimum ?: 0.0,
+                imagePath = row.imagePath,
+                description = row.description.orEmpty(),
+                storage = batchesWithStock
+                    .mapNotNull { it.storageArea?.name }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(", "),
+                supplier = batchesWithStock
+                    .mapNotNull { it.suppliers?.name }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(", ")
+            )
+        }
     }
-}
 
 private suspend fun uploadProductImage(
     resolver: ContentResolver,
     uri: Uri
-): String {
-    val extension = when (resolver.getType(uri)) {
-        "image/jpeg" -> "jpg"
-        "image/png" -> "png"
-        "image/webp" -> "webp"
-        else -> error("Choose a JPG, PNG, or WebP image.")
+): String = withContext(Dispatchers.IO) {
+    val mimeType = resolver.getType(uri).orEmpty()
+    if (mimeType.isNotEmpty() && !mimeType.startsWith("image/")) {
+        error("Please choose a valid image file.")
     }
 
-    val bytes = withContext(Dispatchers.IO) {
-        resolver.openInputStream(uri)?.use {
-            it.readBytes()
-        } ?: error("Couldn't read the selected image.")
+    val decoded = decodeSampledBitmapFromUri(resolver, uri, MAX_UPLOAD_DIMENSION)
+        ?: error("Couldn't read the selected image. Choose a JPG, PNG, WebP, or HEIC photo.")
+
+    val bytes = try {
+        val output = ByteArrayOutputStream()
+        decoded.compress(Bitmap.CompressFormat.JPEG, UPLOAD_JPEG_QUALITY, output)
+        output.toByteArray()
+    } finally {
+        decoded.recycle()
     }
 
-    val path = "products/${UUID.randomUUID()}.$extension"
+    if (bytes.isEmpty() || bytes.size > MAX_UPLOAD_BYTES) {
+        error("Image is too large to upload. Please select a smaller photo.")
+    }
+
+    val path = "products/${UUID.randomUUID()}.jpg"
 
     SupabaseClientProvider.client.storage
         .from("product-images")
         .upload(path, bytes)
 
-    return path
+    path
+}
+
+private suspend fun deleteUploadedImageQuietly(path: String?) {
+    if (path.isNullOrBlank()) return
+    try {
+        SupabaseClientProvider.client.storage
+            .from("product-images")
+            .delete(path)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        // Best-effort cleanup if storage DELETE policy is not enabled.
+    }
+}
+
+internal fun decodeSampledBitmapFromUri(
+    resolver: ContentResolver,
+    uri: Uri,
+    maxDimension: Int
+): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, bounds)
+    } ?: return null
+
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val rawBitmap = resolver.openInputStream(uri)?.use { stream ->
+        BitmapFactory.decodeStream(stream, null, decodeOpts)
+    } ?: return null
+
+    val rotationDegrees = resolver.openInputStream(uri)?.use { stream ->
+        runCatching {
+            when (ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }.getOrDefault(0f)
+    } ?: 0f
+
+    return rotateAndScaleBitmap(rawBitmap, rotationDegrees, maxDimension)
+}
+
+internal fun decodeSampledBitmapFromBytes(
+    bytes: ByteArray,
+    maxDimension: Int
+): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+
+    val rotationDegrees = runCatching {
+        bytes.inputStream().use { stream ->
+            when (ExifInterface(stream).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }
+    }.getOrDefault(0f)
+
+    return rotateAndScaleBitmap(rawBitmap, rotationDegrees, maxDimension)
+}
+
+private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
+    var sampleSize = 1
+    var halfW = width / 2
+    var halfH = height / 2
+    while (halfW / sampleSize >= maxDimension || halfH / sampleSize >= maxDimension) {
+        sampleSize *= 2
+    }
+    return sampleSize.coerceAtLeast(1)
+}
+
+private fun rotateAndScaleBitmap(
+    source: Bitmap,
+    rotationDegrees: Float,
+    maxDimension: Int
+): Bitmap {
+    val longest = maxOf(source.width, source.height)
+    val scale = if (longest > maxDimension) maxDimension.toFloat() / longest.toFloat() else 1f
+    if (rotationDegrees == 0f && scale == 1f) return source
+
+    val matrix = Matrix().apply {
+        if (scale < 1f) postScale(scale, scale)
+        if (rotationDegrees != 0f) postRotate(rotationDegrees)
+    }
+    val transformed = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+    if (transformed != source) {
+        source.recycle()
+    }
+    return transformed
 }
 
 internal suspend fun insertInventoryProduct(
@@ -186,55 +305,55 @@ internal suspend fun insertInventoryProduct(
     photo: Uri?,
     minimum: Double,
     description: String
-) {
-    val imagePath = photo?.let {
-        uploadProductImage(resolver, it)
-    }
+) = withContext(Dispatchers.IO) {
+    val imagePath = photo?.let { uploadProductImage(resolver, it) }
 
-    SupabaseClientProvider.client
-        .from("products")
-        .insert(
-            NewProductRow(
-                code = "PRD-${UUID.randomUUID().toString().take(8)}",
-                name = name,
-                description = description,
-                category = category.name,
-                unit = unit.name,
-                categoryId = category.id,
-                unitId = unit.id,
-                minimum = minimum,
-                isActive = true,
-                imagePath = imagePath
+    try {
+        SupabaseClientProvider.client
+            .from("products")
+            .insert(
+                NewProductRow(
+                    code = "PRD-${UUID.randomUUID().toString().take(8)}",
+                    name = name,
+                    description = description,
+                    category = category.name,
+                    unit = unit.name,
+                    categoryId = category.id,
+                    unitId = unit.id,
+                    minimum = minimum,
+                    isActive = true,
+                    imagePath = imagePath
+                )
             )
-        )
+    } catch (e: CancellationException) {
+        deleteUploadedImageQuietly(imagePath)
+        throw e
+    } catch (e: Exception) {
+        deleteUploadedImageQuietly(imagePath)
+        throw e
+    }
 }
 
-internal suspend fun loadCategories(): List<CategoryOption> =
+internal suspend fun loadCategories(): List<CategoryOption> = withContext(Dispatchers.IO) {
     SupabaseClientProvider.client
         .from("categories")
-        .select(
-            columns = Columns.raw("category_id, category_name")
-        )
+        .select(columns = Columns.raw("category_id, category_name"))
         .decodeList<CategoryOption>()
-        .sortedBy {
-            it.name.lowercase(Locale.ROOT)
-        }
+        .sortedBy { it.name.lowercase(Locale.ROOT) }
+}
 
-internal suspend fun loadUnits(): List<UnitOption> =
+internal suspend fun loadUnits(): List<UnitOption> = withContext(Dispatchers.IO) {
     SupabaseClientProvider.client
         .from("units")
-        .select(
-            columns = Columns.raw("unit_id, unit_name")
-        )
+        .select(columns = Columns.raw("unit_id, unit_name"))
         .decodeList<UnitOption>()
-        .sortedBy {
-            it.name.lowercase(Locale.ROOT)
-        }
+        .sortedBy { it.name.lowercase(Locale.ROOT) }
+}
 
 internal suspend fun addInventoryOption(
     isCategory: Boolean,
     name: String
-) {
+) = withContext(Dispatchers.IO) {
     val table = if (isCategory) "categories" else "units"
     val column = if (isCategory) "category_name" else "unit_name"
 
@@ -252,50 +371,44 @@ internal suspend fun updateInventoryProduct(
     description: String,
     resolver: ContentResolver,
     photo: Uri?
-): String? {
-    val newImagePath = photo?.let {
-        uploadProductImage(resolver, it)
-    }
+): String? = withContext(Dispatchers.IO) {
+    val newImagePath = photo?.let { uploadProductImage(resolver, it) }
 
-    val updatedRows = SupabaseClientProvider.client
-        .from("products")
-        .update({
-            set("product_name", name)
-            set("category", category.name)
-            set("category_id", category.id)
-            set("unit", unit.name)
-            set("unit_id", unit.id)
-            if (minimum != null) set("min_stock_level", minimum)
-            set("description", description)
+    try {
+        val updatedRows = SupabaseClientProvider.client
+            .from("products")
+            .update({
+                set("product_name", name)
+                set("category", category.name)
+                set("category_id", category.id)
+                set("unit", unit.name)
+                set("unit_id", unit.id)
+                if (minimum != null) set("min_stock_level", minimum)
+                set("description", description)
 
-            if (newImagePath != null) {
-                set("image_path", newImagePath)
+                if (newImagePath != null) {
+                    set("image_path", newImagePath)
+                }
+            }) {
+                filter {
+                    eq("product_id", productId)
+                }
+
+                select(columns = Columns.raw("description, image_path"))
             }
-        }) {
-            filter {
-                eq("product_id", productId)
-            }
+            .decodeList<UpdatedProductRow>()
 
-            select(
-                columns = Columns.raw("description, image_path")
-            )
-        }
-        .decodeList<UpdatedProductRow>()
+        val updated = updatedRows.singleOrNull()
+            ?: error("Unable to update this product. Check your permissions and try again.")
 
-    val updated = updatedRows.singleOrNull()
-        ?: error("No product row updated for product_id=$productId")
-
-    check(updated.description == description) {
-        "Supabase returned a different description."
+        updated.imagePath
+    } catch (e: CancellationException) {
+        deleteUploadedImageQuietly(newImagePath)
+        throw e
+    } catch (e: Exception) {
+        deleteUploadedImageQuietly(newImagePath)
+        throw e
     }
-
-    if (newImagePath != null) {
-        check(updated.imagePath == newImagePath) {
-            "Supabase returned a different image path."
-        }
-    }
-
-    return updated.imagePath
 }
 
 @Serializable
@@ -304,14 +417,15 @@ private data class UpdatedProductRow(
     @SerialName("image_path") val imagePath: String? = null
 )
 
-internal suspend fun changeInventoryProductState(productId: Long, action: String) {
-    require(action in setOf("archive", "restore", "delete"))
+internal suspend fun changeInventoryProductState(productId: Long, action: String) =
+    withContext(Dispatchers.IO) {
+        require(action in setOf("archive", "restore", "delete"))
 
-    SupabaseClientProvider.client.postgrest.rpc(
-        function = "csiss_inventory_product_action",
-        parameters = buildJsonObject {
-            put("p_product_id", JsonPrimitive(productId))
-            put("p_action", JsonPrimitive(action))
-        }
-    )
-}
+        SupabaseClientProvider.client.postgrest.rpc(
+            function = "csiss_inventory_product_action",
+            parameters = buildJsonObject {
+                put("p_product_id", JsonPrimitive(productId))
+                put("p_action", JsonPrimitive(action))
+            }
+        )
+    }

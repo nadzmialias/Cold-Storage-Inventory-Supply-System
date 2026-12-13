@@ -1,6 +1,7 @@
 package com.csiss.inventory.data
 
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.Dispatchers
@@ -9,8 +10,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import java.time.LocalDate
 import java.time.ZoneId
+
+private val StockMalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 
 // =====================================
 // 1. MASTER & BATCH MODELS
@@ -77,6 +83,22 @@ data class InventoryBatch(
 )
 
 @Serializable
+data class TransactionProductInfo(
+    @SerialName("product_name")
+    val productName: String? = null,
+
+    val unit: String? = null
+)
+
+@Serializable
+data class TransactionBatchInfo(
+    @SerialName("batch_code")
+    val batchCode: String? = null,
+
+    val products: TransactionProductInfo? = null
+)
+
+@Serializable
 data class StockTransaction(
     @SerialName("movement_id")
     val movementId: Long,
@@ -99,80 +121,37 @@ data class StockTransaction(
     val notes: String? = null,
 
     @SerialName("recorded_at")
-    val recordedAt: String
+    val recordedAt: String,
+
+    @SerialName("inventory_batches")
+    val batchInfo: TransactionBatchInfo? = null
 )
 
 // =====================================
-// 2. INSERT PAYLOADS
-// =====================================
-
-@Serializable
-private data class NewBatchPayload(
-    @SerialName("product_id")
-    val productId: Long,
-
-    @SerialName("supplier_id")
-    val supplierId: Long?,
-
-    @SerialName("storage_id")
-    val storageId: Long,
-
-    @SerialName("batch_code")
-    val batchCode: String,
-
-    @SerialName("quantity_remaining")
-    val quantityRemaining: Double,
-
-    @SerialName("expiry_date")
-    val expiryDate: String
-)
-
-@Serializable
-private data class NewTransactionPayload(
-    @SerialName("batch_id")
-    val batchId: Long,
-
-    @SerialName("user_id")
-    val userId: String?,
-
-    @SerialName("transaction_type")
-    val transactionType: String,
-
-    val reason: String,
-    val quantity: Double,
-
-    @SerialName("reference_code")
-    val referenceCode: String?,
-
-    val notes: String?
-)
-
-// =====================================
-// 3. UI SNAPSHOT MODEL
+// 2. UI SNAPSHOT MODEL
 // =====================================
 
 data class EnrichedBatch(
     val batch: InventoryBatch,
     val product: ProductItem?,
     val storage: StorageArea?,
-    val supplier: SupplierItem?
-) {
-    val isLowStock: Boolean
-        get() = product != null && batch.quantityRemaining <= product.minStockLevel
+    val supplier: SupplierItem?,
+    val productTotalRemaining: Double = batch.quantityRemaining,
+    val isLowStock: Boolean = product != null && productTotalRemaining <= product.minStockLevel,
+    val isExpiringSoon: Boolean = computeExpiringSoon(batch.expiryDate),
+    val isExpired: Boolean = computeExpired(batch.expiryDate)
+)
 
-    val isExpiringSoon: Boolean
-        get() = runCatching {
-            val today = LocalDate.now(ZoneId.of("Asia/Kuala_Lumpur"))
-            val exp = LocalDate.parse(batch.expiryDate)
-            !exp.isAfter(today.plusDays(7))
-        }.getOrDefault(false)
+private fun computeExpiringSoon(expiryDate: String, today: LocalDate = LocalDate.now(StockMalaysiaZone)): Boolean =
+    runCatching {
+        val exp = LocalDate.parse(expiryDate.trim())
+        !exp.isAfter(today.plusDays(7))
+    }.getOrDefault(false)
 
-    val isExpired: Boolean
-        get() = runCatching {
-            val today = LocalDate.now(ZoneId.of("Asia/Kuala_Lumpur"))
-            LocalDate.parse(batch.expiryDate).isBefore(today)
-        }.getOrDefault(false)
-}
+private fun computeExpired(expiryDate: String, today: LocalDate = LocalDate.now(StockMalaysiaZone)): Boolean =
+    runCatching {
+        LocalDate.parse(expiryDate.trim()).isBefore(today)
+    }.getOrDefault(false)
 
 data class StockSnapshot(
     val batches: List<EnrichedBatch>,
@@ -183,7 +162,7 @@ data class StockSnapshot(
 )
 
 // =====================================
-// 4. STOCK REPOSITORY
+// 3. STOCK REPOSITORY
 // =====================================
 
 class StockRepository {
@@ -237,7 +216,7 @@ class StockRepository {
                     .select(
                         columns = Columns.raw(
                             "batch_id,product_id,supplier_id,storage_id,batch_code," +
-                                    "quantity_remaining,expiry_date,received_at"
+                                "quantity_remaining,expiry_date,received_at"
                         )
                     ) {
                         filter { gt("quantity_remaining", 0.0) }
@@ -251,7 +230,8 @@ class StockRepository {
                     .select(
                         columns = Columns.raw(
                             "movement_id,batch_id,user_id,transaction_type,reason," +
-                                    "quantity,reference_code,notes,recorded_at"
+                                "quantity,reference_code,notes,recorded_at," +
+                                "inventory_batches(batch_code,products(product_name,unit))"
                         )
                     ) {
                         order("recorded_at", Order.DESCENDING)
@@ -269,13 +249,23 @@ class StockRepository {
             val productMap = products.associateBy { it.productId }
             val storageMap = storages.associateBy { it.storageId }
             val supplierMap = suppliers.associateBy { it.supplierId }
+            val totalQtyByProduct = rawBatches
+                .groupBy { it.productId }
+                .mapValues { (_, list) -> list.sumOf { it.quantityRemaining } }
+            val today = LocalDate.now(StockMalaysiaZone)
 
             val enriched = rawBatches.map { batch ->
+                val product = productMap[batch.productId]
+                val totalRemaining = totalQtyByProduct[batch.productId] ?: batch.quantityRemaining
                 EnrichedBatch(
                     batch = batch,
-                    product = productMap[batch.productId],
+                    product = product,
                     storage = batch.storageId?.let { storageMap[it] },
-                    supplier = batch.supplierId?.let { supplierMap[it] }
+                    supplier = batch.supplierId?.let { supplierMap[it] },
+                    productTotalRemaining = totalRemaining,
+                    isLowStock = product != null && totalRemaining <= product.minStockLevel,
+                    isExpiringSoon = computeExpiringSoon(batch.expiryDate, today),
+                    isExpired = computeExpired(batch.expiryDate, today)
                 )
             }
 
@@ -290,11 +280,10 @@ class StockRepository {
     }
 
     /**
-     * STOCK IN: Creates a new inventory_batches record and logs an 'IN' transaction.
-     * Returns the created StockTransaction so its movement_id can be referenced in Reorder.
+     * STOCK IN: Atomically creates an inventory_batches row and logs an 'IN' PURCHASE_RECEIPT
+     * transaction via the Postgres RPC `stock_receive_batch`.
      */
     suspend fun receiveStockBatch(
-        userId: String?,
         productId: Long,
         supplierId: Long?,
         storageId: Long,
@@ -304,98 +293,64 @@ class StockRepository {
         referenceCode: String?,
         notes: String?
     ): StockTransaction = withContext(Dispatchers.IO) {
-        require(quantity > 0.0) { "Quantity must be greater than zero." }
-        require(batchCode.isNotBlank()) { "Batch code is required." }
-        runCatching { LocalDate.parse(expiryDate.trim()) }
+        require(quantity.isFinite() && quantity > 0.0) { "Quantity must be greater than zero." }
+        val trimmedCode = batchCode.trim()
+        require(trimmedCode.isNotEmpty() && trimmedCode.length <= 50) { "Batch code must be 1–50 characters." }
+        val parsedDate = runCatching { LocalDate.parse(expiryDate.trim()) }
             .getOrElse { throw IllegalArgumentException("Expiry date must be YYYY-MM-DD.") }
 
-        val createdBatch = client.from("inventory_batches")
-            .insert(
-                NewBatchPayload(
-                    productId = productId,
-                    supplierId = supplierId,
-                    storageId = storageId,
-                    batchCode = batchCode.trim(),
-                    quantityRemaining = quantity,
-                    expiryDate = expiryDate.trim()
-                )
-            ) {
-                select(
-                    columns = Columns.raw(
-                        "batch_id,product_id,supplier_id,storage_id,batch_code," +
-                                "quantity_remaining,expiry_date,received_at"
-                    )
-                )
+        client.postgrest.rpc(
+            function = "stock_receive_batch",
+            parameters = buildJsonObject {
+                put("p_product_id", JsonPrimitive(productId))
+                if (supplierId != null) put("p_supplier_id", JsonPrimitive(supplierId)) else put("p_supplier_id", JsonNull)
+                put("p_storage_id", JsonPrimitive(storageId))
+                put("p_batch_code", JsonPrimitive(trimmedCode))
+                put("p_quantity", JsonPrimitive(quantity))
+                put("p_expiry_date", JsonPrimitive(parsedDate.toString()))
+                val ref = referenceCode?.trim()?.ifBlank { null }
+                if (ref != null) put("p_reference_code", JsonPrimitive(ref)) else put("p_reference_code", JsonNull)
+                val note = notes?.trim()?.ifBlank { null }
+                if (note != null) put("p_notes", JsonPrimitive(note)) else put("p_notes", JsonNull)
             }
-            .decodeSingle<InventoryBatch>()
-
-        client.from("stock_transactions")
-            .insert(
-                NewTransactionPayload(
-                    batchId = createdBatch.batchId,
-                    userId = userId,
-                    transactionType = "IN",
-                    reason = "PURCHASE_RECEIPT",
-                    quantity = quantity,
-                    referenceCode = referenceCode?.trim()?.ifBlank { null },
-                    notes = notes?.trim()?.ifBlank { null }
-                )
-            ) {
-                select(
-                    columns = Columns.raw(
-                        "movement_id,batch_id,user_id,transaction_type,reason," +
-                                "quantity,reference_code,notes,recorded_at"
-                    )
-                )
-            }
-            .decodeSingle<StockTransaction>()
+        ).decodeAs<StockTransaction>()
     }
 
     /**
-     * STOCK OUT / DISPOSAL / ADJUSTMENT: Logs movement & updates quantity_remaining
+     * STOCK OUT / DISPOSAL / ADJUSTMENT: Atomically locks the batch row (`FOR UPDATE`),
+     * updates quantity_remaining, and records the valid 'IN'/'OUT' audit transaction via RPC.
      */
     suspend fun recordStockMovement(
-        userId: String?,
         batchId: Long,
         currentRemaining: Double,
-        transactionType: String, // "OUT", "DISPOSAL", "ADJUSTMENT"
+        mode: String, // "OUT", "DISPOSAL", "ADJUSTMENT"
         reason: String,
         quantity: Double,
         referenceCode: String?,
         notes: String?
-    ) = withContext(Dispatchers.IO) {
-        require(quantity > 0.0) { "Quantity must be greater than zero." }
+    ): StockTransaction = withContext(Dispatchers.IO) {
+        require(quantity.isFinite()) { "Enter a valid quantity." }
 
-        if (transactionType in listOf("OUT", "DISPOSAL")) {
-            require(quantity <= currentRemaining) {
-                "Insufficient stock. Remaining: $currentRemaining"
-            }
+        if (mode == "ADJUSTMENT") {
+            require(quantity >= 0.0) { "Adjusted quantity must be zero or greater." }
+            require(quantity != currentRemaining) { "New quantity matches the current batch quantity." }
+        } else {
+            require(quantity > 0.0) { "Quantity must be greater than zero." }
+            require(quantity <= currentRemaining) { "Insufficient stock. Remaining: $currentRemaining" }
         }
 
-        client.from("stock_transactions")
-            .insert(
-                NewTransactionPayload(
-                    batchId = batchId,
-                    userId = userId,
-                    transactionType = transactionType,
-                    reason = reason,
-                    quantity = quantity,
-                    referenceCode = referenceCode?.trim()?.ifBlank { null },
-                    notes = notes?.trim()?.ifBlank { null }
-                )
-            )
-
-        val updatedRemaining = when (transactionType) {
-            "OUT", "DISPOSAL" -> (currentRemaining - quantity).coerceAtLeast(0.0)
-            "ADJUSTMENT" -> quantity
-            else -> currentRemaining
-        }
-
-        client.from("inventory_batches")
-            .update({
-                set("quantity_remaining", updatedRemaining)
-            }) {
-                filter { eq("batch_id", batchId) }
+        client.postgrest.rpc(
+            function = "stock_record_movement",
+            parameters = buildJsonObject {
+                put("p_batch_id", JsonPrimitive(batchId))
+                put("p_mode", JsonPrimitive(mode))
+                put("p_reason", JsonPrimitive(reason))
+                put("p_quantity", JsonPrimitive(quantity))
+                val ref = referenceCode?.trim()?.ifBlank { null }
+                if (ref != null) put("p_reference_code", JsonPrimitive(ref)) else put("p_reference_code", JsonNull)
+                val note = notes?.trim()?.ifBlank { null }
+                if (note != null) put("p_notes", JsonPrimitive(note)) else put("p_notes", JsonNull)
             }
+        ).decodeAs<StockTransaction>()
     }
 }

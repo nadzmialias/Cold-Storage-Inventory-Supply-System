@@ -424,4 +424,7 @@ verify_jwt = false
 verify_jwt = true
 
 [functions.invite-supplier]
-verify_jwt = false
+verify_jwt = true
+
+[functions.manage-supplier]
+verify_jwt = true

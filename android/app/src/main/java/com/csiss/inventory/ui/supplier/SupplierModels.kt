@@ -1,8 +1,6 @@
 package com.csiss.inventory.ui.supplier
 
-import androidx.compose.ui.graphics.Color
-
-internal data class Supplier(
+data class Supplier(
     val id: Long,
     val name: String,
     val contactPerson: String = "",
@@ -14,12 +12,13 @@ internal data class Supplier(
 ) {
     val initials: String
         get() {
-            if (name.isBlank()) return "?"
-            val parts = name.trim().split("\\s+".toRegex())
+            val trimmed = name.trim()
+            if (trimmed.isEmpty()) return "?"
+            val parts = trimmed.split("\\s+".toRegex())
             return if (parts.size >= 2) {
                 (parts[0].take(1) + parts[1].take(1)).uppercase()
             } else {
-                name.take(2).uppercase()
+                trimmed.take(2).uppercase()
             }
         }
 }

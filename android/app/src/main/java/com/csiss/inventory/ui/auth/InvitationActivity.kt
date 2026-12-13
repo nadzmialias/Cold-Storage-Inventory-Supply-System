@@ -1,4 +1,3 @@
-
 package com.csiss.inventory.ui.auth
 
 import android.content.Intent
@@ -22,6 +21,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.csiss.inventory.MainActivity
+import com.csiss.inventory.data.Authentication
+import com.csiss.inventory.data.PendingPasswordSetupGuard
 import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.ui.theme.CSISSTheme
 import io.github.jan.supabase.auth.auth
@@ -36,11 +37,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class InvitationActivity : ComponentActivity() {
 
+    companion object {
+        private const val STATE_USER_ID = "state_invited_user_id"
+        private const val STATE_ERROR = "state_invitation_error"
+        private const val STATE_RECOVERY = "state_is_recovery"
+        private const val STATE_TEMP_SESSION = "state_created_temp_session"
+    }
+
     private val client = SupabaseClientProvider.client
+    private val authRepository = Authentication()
 
     private var invitedUserId by mutableStateOf<String?>(null)
     private var invitationError by mutableStateOf<String?>(null)
     private var isRecoveryFlow by mutableStateOf(false)
+    private var createdTemporarySession = false
 
     private var timeoutJob: Job? = null
     private var sessionJob: Job? = null
@@ -53,7 +63,17 @@ class InvitationActivity : ComponentActivity() {
             window.decorView
         ).isAppearanceLightStatusBars = true
 
-        handleInvitation(intent)
+        if (savedInstanceState != null) {
+            invitedUserId = savedInstanceState.getString(STATE_USER_ID)
+            invitationError = savedInstanceState.getString(STATE_ERROR)
+            isRecoveryFlow = savedInstanceState.getBoolean(STATE_RECOVERY, false)
+            createdTemporarySession = savedInstanceState.getBoolean(STATE_TEMP_SESSION, false)
+            if (invitedUserId == null && invitationError == null) {
+                invitationError = "Your verification session was interrupted. Please open the link again."
+            }
+        } else {
+            handleInvitation(intent)
+        }
 
         setContent {
             CSISSTheme(
@@ -69,7 +89,11 @@ class InvitationActivity : ComponentActivity() {
                         SetPasswordScreen(
                             invitedUserId = invitedUserId!!,
                             isPasswordReset = isRecoveryFlow,
-                            onFinished = ::openLogin,
+                            onFinished = {
+                                createdTemporarySession = false
+                                PendingPasswordSetupGuard.clear(this@InvitationActivity)
+                                openLogin()
+                            },
                             onCancel = ::leaveInvitation
                         )
                     }
@@ -94,6 +118,14 @@ class InvitationActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_USER_ID, invitedUserId)
+        outState.putString(STATE_ERROR, invitationError)
+        outState.putBoolean(STATE_RECOVERY, isRecoveryFlow)
+        outState.putBoolean(STATE_TEMP_SESSION, createdTemporarySession)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -107,6 +139,7 @@ class InvitationActivity : ComponentActivity() {
         invitedUserId = null
         invitationError = null
         isRecoveryFlow = false
+        createdTemporarySession = false
 
         val uri = incomingIntent.data
 
@@ -127,12 +160,11 @@ class InvitationActivity : ComponentActivity() {
 
         val hasTokens =
             !fragment?.getQueryParameter("access_token").isNullOrBlank() &&
-                    !fragment?.getQueryParameter("refresh_token").isNullOrBlank()
+                !fragment?.getQueryParameter("refresh_token").isNullOrBlank()
 
         val hasCode =
             !uri.getQueryParameter("code").isNullOrBlank()
 
-        // Admin invites arrive via implicit tokens with type=invite; client reset requests use PKCE (?code=) or type=recovery.
         val linkType = uri.getQueryParameter("type")
             ?: fragment?.getQueryParameter("type")
         isRecoveryFlow = linkType == "recovery" || (hasCode && linkType != "invite")
@@ -142,28 +174,34 @@ class InvitationActivity : ComponentActivity() {
         val linkError =
             uri.getQueryParameter("error_description")
                 ?: fragment?.getQueryParameter("error_description")
+                ?: uri.getQueryParameter("error")
+                ?: fragment?.getQueryParameter("error")
 
         if (linkError != null) {
-            invitationError = linkError
+            invitationError = sanitizeLinkError(linkError, linkKind)
             return
         }
 
         if (!hasTokens && !hasCode) {
             invitationError =
                 "The $linkKind is missing authentication details. " +
-                        "Please request a new $linkKind."
+                    "Please request a new $linkKind."
             return
         }
 
-        // Prevent an endless verification spinner.
+        // Guard BEFORE exchanging tokens so backgrounding/killing cannot enter MainActivity.
+        createdTemporarySession = true
+        PendingPasswordSetupGuard.markPending(this)
+
         timeoutJob = lifecycleScope.launch {
             delay(15_000L)
 
             if (invitedUserId == null && invitationError == null) {
+                clearPendingSessionQuietly()
                 invitationError =
                     "We couldn't verify this $linkKind. " +
-                            "It may have expired or already been used. " +
-                            "Please request a new $linkKind."
+                        "It may have expired or already been used. " +
+                        "Please request a new $linkKind."
             }
         }
 
@@ -176,16 +214,14 @@ class InvitationActivity : ComponentActivity() {
                     val userId = session.user?.id
 
                     if (userId.isNullOrBlank()) {
-                        invitationError =
-                            "Unable to identify your account."
+                        lifecycleScope.launch { clearPendingSessionQuietly() }
+                        invitationError = "Unable to identify your account."
                     } else {
-                        // Wait for the target account's session,
-                        // not a previously signed-in session.
                         sessionJob = lifecycleScope.launch {
                             val authenticated = withTimeoutOrNull(12_000L) {
                                 client.auth.sessionStatus.first { status ->
                                     status is SessionStatus.Authenticated &&
-                                            status.session.user?.id == userId
+                                        status.session.user?.id == userId
                                 }
                             }
 
@@ -193,33 +229,48 @@ class InvitationActivity : ComponentActivity() {
                                 invitationError = null
                                 invitedUserId = userId
                             } else {
+                                clearPendingSessionQuietly()
                                 invitationError =
                                     "The verification session could not be established. " +
-                                            "Please request a new $linkKind."
+                                        "Please request a new $linkKind."
                             }
                         }
                     }
                 }
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             timeoutJob?.cancel()
+            lifecycleScope.launch { clearPendingSessionQuietly() }
             invitationError =
                 "Unable to verify your $linkKind. " +
-                        "Please request a new $linkKind."
+                    "Please request a new $linkKind."
         }
+    }
+
+    private suspend fun clearPendingSessionQuietly() {
+        if (createdTemporarySession) {
+            authRepository.signOut()
+            createdTemporarySession = false
+        }
+        PendingPasswordSetupGuard.clear(this)
     }
 
     private fun leaveInvitation() {
         timeoutJob?.cancel()
         sessionJob?.cancel()
 
+        if (!createdTemporarySession) {
+            openLogin()
+            return
+        }
+
         lifecycleScope.launch {
             try {
-                client.auth.signOut()
+                clearPendingSessionQuietly()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // Return to login even if sign-out fails.
+                PendingPasswordSetupGuard.clear(this@InvitationActivity)
             }
 
             openLogin()
@@ -230,11 +281,24 @@ class InvitationActivity : ComponentActivity() {
         startActivity(
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TASK
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK
             }
         )
-
         finish()
+    }
+}
+
+private fun sanitizeLinkError(rawError: String, linkKind: String): String {
+    val lower = rawError.lowercase()
+    return when {
+        "expired" in lower || "otp_expired" in lower ->
+            "This $linkKind has expired. Please request a new $linkKind."
+
+        "invalid" in lower || "used" in lower || "access_denied" in lower ->
+            "This $linkKind is invalid or has already been used. Please request a new $linkKind."
+
+        else ->
+            "Unable to verify this $linkKind. Please request a new $linkKind."
     }
 }
 

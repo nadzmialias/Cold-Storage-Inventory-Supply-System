@@ -18,8 +18,9 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
                             archive: () -> Unit, restore: () -> Unit,
                             canEditProducts: Boolean, isAdmin: Boolean,
                             busy: Boolean = false) {
+    val displayCode = product.code.ifBlank { "PRD-${product.id.toString().padStart(4, '0')}" }
     LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { ScreenTitle("Product details", "Product catalogue / PRD-${product.id.toString().padStart(4, '0')}", back) }
+        item { ScreenTitle("Product details", "Product catalogue / $displayCode", back, backEnabled = !busy) }
         item { ProductCard(product, today) }
         item {
             Surface(shape = RoundedCornerShape(20.dp), color = White) {
@@ -65,11 +66,17 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
             }
         } else if (!product.isActive) {
             item {
-                Text("Archived product", color = Muted, fontWeight = FontWeight.SemiBold)
-                if (isAdmin) Button(onClick = restore, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().height(48.dp), shape = Shape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
-                    Text("Restore product")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Archived product", color = Muted, fontWeight = FontWeight.SemiBold)
+                    if (isAdmin) Button(
+                        onClick = restore,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = Shape,
+                        colors = ButtonDefaults.buttonColors(containerColor = Blue)
+                    ) {
+                        Text("Restore product")
+                    }
                 }
             }
         }

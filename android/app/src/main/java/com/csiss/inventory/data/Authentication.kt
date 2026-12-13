@@ -1,10 +1,12 @@
 package com.csiss.inventory.data
 
+import android.content.Context
+import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
-
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -23,16 +25,47 @@ data class CsissUser(
     val status: String
 )
 
+/**
+ * Tracks whether a temporary invite/password-reset session is awaiting password completion.
+ * Prevents bypassing SetPasswordScreen by switching directly to MainActivity or restarting the app.
+ */
+object PendingPasswordSetupGuard {
+    private const val PREFS_NAME = "csiss_auth_flow"
+    private const val KEY_PENDING = "pending_password_setup"
+
+    fun markPending(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PENDING, true)
+            .commit()
+    }
+
+    fun clear(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PENDING, false)
+            .commit()
+    }
+
+    fun isPending(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PENDING, false)
+    }
+}
+
 class Authentication {
 
     companion object {
         const val AUTH_CALLBACK_URL = "com.csiss.inventory://auth/callback"
+        val ALLOWED_ROLES = setOf("ADMIN", "STAFF", "SUPPLIER")
     }
 
     private val client
         get() = SupabaseClientProvider.client
 
-    // LOGIN
     suspend fun signIn(
         email: String,
         password: String
@@ -43,7 +76,6 @@ class Authentication {
         }
     }
 
-    // FORGOT PASSWORD
     suspend fun sendPasswordResetEmail(email: String) {
         client.auth.resetPasswordForEmail(
             email = email.trim().lowercase(),
@@ -51,9 +83,15 @@ class Authentication {
         )
     }
 
-    // GET CURRENT USER PROFILE
-    suspend fun getCurrentProfile(): CsissUser? {
+    fun currentUserEmail(): String? {
+        return client.auth.currentUserOrNull()?.email
+    }
 
+    suspend fun refreshSession() {
+        client.auth.refreshCurrentSession()
+    }
+
+    suspend fun getCurrentProfile(): CsissUser? {
         val userId = client.auth
             .currentUserOrNull()
             ?.id
@@ -75,8 +113,14 @@ class Authentication {
             .firstOrNull()
     }
 
-    // LOGOUT
     suspend fun signOut() {
-        client.auth.signOut()
+        try {
+            client.auth.signOut()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Fall back to clearing local tokens so Sign Out always succeeds offline.
+            runCatching { client.auth.signOut(SignOutScope.LOCAL) }
+        }
     }
 }

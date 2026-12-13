@@ -3,6 +3,7 @@ package com.csiss.inventory.ui.temperature
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -13,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,12 +26,12 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +39,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.csiss.inventory.data.MAX_SENSOR_TEMP_C
+import com.csiss.inventory.data.MIN_SENSOR_TEMP_C
 import com.csiss.inventory.data.StorageArea
 import com.csiss.inventory.data.TemperatureLog
 import com.csiss.inventory.data.TemperatureSnapshot
@@ -47,10 +51,9 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
-// CSISS Temperature color palette (aligned with SummaryStatsCard & app palette)
 private val Navy = Color(0xFF132945)
-private val IceBlue = Color(0xFF34B9DB)
 private val Background = Color(0xFFF1F6FB)
 private val TextDark = Color(0xFF182B48)
 private val TextMuted = Color(0xFF718198)
@@ -80,6 +83,10 @@ private val CardShape = RoundedCornerShape(18.dp)
 private val HeroShape = RoundedCornerShape(20.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
 
+private val MalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+private val DateTimeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)
+private val TimeOnlyFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TemperatureScreen(
@@ -87,12 +94,32 @@ fun TemperatureScreen(
     canEditLimits: Boolean = false,
     onOpenAlerts: () -> Unit = {}
 ) {
+    val isPreview = LocalInspectionMode.current
     val uiState by viewModel.uiState.collectAsState()
-    var showLimitEditor by remember { mutableStateOf(false) }
+    var showLimitEditor by rememberSaveable { mutableStateOf(false) }
     val pullToRefreshState = rememberPullToRefreshState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.loadIfNeeded()
+        }
+    }
+
+    LaunchedEffect(uiState.event) {
+        when (val ev = uiState.event) {
+            is TemperatureEvent.LimitsSaved -> {
+                showLimitEditor = false
+                snackbarHostState.showSnackbar("Temperature limits updated for ${ev.storageName}.")
+                viewModel.consumeEvent()
+            }
+            null -> Unit
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, isPreview) {
+        if (isPreview) return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> viewModel.setPollingActive(true)
@@ -110,205 +137,249 @@ fun TemperatureScreen(
     val showRefreshIndicator =
         uiState.manualRefreshPending || (uiState.isLoading && !uiState.isInitialLoadComplete)
 
-    PullToRefreshBox(
-        isRefreshing = showRefreshIndicator,
-        onRefresh = { viewModel.requestManualRefresh() },
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Background),
-        state = pullToRefreshState,
-        indicator = {
-            CsissLightRefreshIndicator(
-                state = pullToRefreshState,
-                isRefreshing = showRefreshIndicator,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-        }
+            .background(Background)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+        PullToRefreshBox(
+            isRefreshing = showRefreshIndicator,
+            onRefresh = { if (!isPreview) viewModel.requestManualRefresh() },
+            modifier = Modifier.fillMaxSize(),
+            state = pullToRefreshState,
+            indicator = {
+                CsissLightRefreshIndicator(
+                    state = pullToRefreshState,
+                    isRefreshing = showRefreshIndicator,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "TEMPERATURE MONITORING",
-                    color = TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = "Cold Storage",
-                    color = TextDark,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            val activeAlertCount = uiState.snapshot?.alerts?.count { alert ->
-                alert.status == "OPEN" || alert.status == "ACKNOWLEDGED"
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                SensorConnectionIndicator(
-                    lastReadingAt = uiState.snapshot?.logs?.firstOrNull()?.recordedAt,
-                    currentTime = uiState.currentTime,
-                    serverReachable = uiState.error == null,
-                    isLoading = showRefreshIndicator
-                )
-                AlertsStatusButton(
-                    alertCount = activeAlertCount,
-                    isLoading = showRefreshIndicator,
-                    onClick = onOpenAlerts
-                )
-            }
-
-            uiState.error?.let { message ->
-                TemperatureErrorBanner(
-                    message = message,
-                    onRetry = { viewModel.requestManualRefresh() }
-                )
-            }
-
-            if (uiState.snapshot == null) {
-                TemperaturePlaceholderHero(isLoading = uiState.isLoading)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MetricCard(
-                        title = "MINIMUM",
-                        value = "—",
-                        modifier = Modifier.weight(1f)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "TEMPERATURE MONITORING",
+                        color = TextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
                     )
-                    MetricCard(
-                        title = "MAXIMUM",
-                        value = "—",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            uiState.snapshot?.let { data ->
-                TemperatureHero(data = data)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MetricCard(
-                        title = "MINIMUM",
-                        value = formatTemp(data.storage.minTemperature),
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricCard(
-                        title = "MAXIMUM",
-                        value = formatTemp(data.storage.maxTemperature),
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = "Cold Storage",
+                        color = TextDark,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
 
-                if (canEditLimits) {
-                    Button(
-                        onClick = {
-                            viewModel.clearLimitSaveError()
-                            showLimitEditor = true
-                        },
+                // Multi-zone switcher (appears automatically if >1 active storage zone is configured)
+                val zones = uiState.snapshot?.storageAreas.orEmpty()
+                if (zones.size > 1) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
-                        shape = FieldShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Navy,
-                            contentColor = Color.White
-                        )
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Edit Limits", fontWeight = FontWeight.SemiBold)
+                        zones.forEach { zone ->
+                            FilterChip(
+                                selected = zone.storageId == uiState.snapshot?.storage?.storageId,
+                                onClick = { viewModel.selectStorage(zone.storageId) },
+                                label = { Text(zone.storageName) }
+                            )
+                        }
                     }
                 }
 
-                SectionHeading("Temperature Trend")
+                // Includes both active TEMP_OUT_OF_RANGE and SENSOR_OFFLINE alerts
+                val activeAlertCount = uiState.snapshot?.alerts?.count { alert ->
+                    alert.status == "OPEN" || alert.status == "ACKNOWLEDGED"
+                }
 
-                TemperatureChart(
-                    logs = data.logs,
-                    storage = data.storage
-                )
-
-                SectionHeading("Recent Readings")
-
-                Surface(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = CardShape,
-                    color = Color.White,
-                    border = BorderStroke(1.dp, CardBorder)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    SensorConnectionIndicator(
+                        lastReadingAt = uiState.snapshot?.logs?.firstOrNull()?.recordedAt,
+                        serverNow = uiState.effectiveServerNow,
+                        serverReachable = uiState.error == null,
+                        isLoading = showRefreshIndicator
+                    )
+                    AlertsStatusButton(
+                        alertCount = activeAlertCount,
+                        isLoading = showRefreshIndicator,
+                        onClick = onOpenAlerts
+                    )
+                }
+
+                uiState.error?.let { message ->
+                    TemperatureErrorBanner(
+                        message = message,
+                        onRetry = { viewModel.requestManualRefresh() }
+                    )
+                }
+
+                if (uiState.snapshot == null) {
+                    TemperaturePlaceholderHero(isLoading = uiState.isLoading)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (data.logs.isEmpty()) {
-                            Text(
-                                text = "No readings available.",
-                                color = TextMuted,
-                                fontSize = 13.sp
+                        MetricCard(
+                            title = "MINIMUM",
+                            value = "—",
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricCard(
+                            title = "MAXIMUM",
+                            value = "—",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                uiState.snapshot?.let { data ->
+                    TemperatureHero(data = data)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        MetricCard(
+                            title = "MINIMUM",
+                            value = formatTemp(data.storage.minTemperature),
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricCard(
+                            title = "MAXIMUM",
+                            value = formatTemp(data.storage.maxTemperature),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (canEditLimits) {
+                        Button(
+                            onClick = {
+                                viewModel.clearLimitSaveError()
+                                showLimitEditor = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = FieldShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Navy,
+                                contentColor = Color.White
                             )
+                        ) {
+                            Text("Edit Limits", fontWeight = FontWeight.SemiBold)
                         }
+                    }
 
-                        data.logs.take(6).forEachIndexed { index, log ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .background(
-                                                if (log.isAbnormal) AlertRed else NormalGreen,
-                                                CircleShape
-                                            )
-                                    )
+                    SectionHeading("Temperature Trend")
 
-                                    Column {
-                                        Text(
-                                            text = formatTime(log.recordedAt),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = TextDark
-                                        )
-                                        Text(
-                                            text = if (log.isAbnormal) "Abnormal" else "Normal",
-                                            fontSize = 11.sp,
-                                            color = TextMuted
-                                        )
-                                    }
-                                }
+                    TemperatureChart(
+                        logs = data.logs,
+                        storage = data.storage
+                    )
 
+                    SectionHeading("Recent Readings")
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CardShape,
+                        color = Color.White,
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (data.logs.isEmpty()) {
                                 Text(
-                                    text = formatTemp(log.temperature),
-                                    color = if (log.isAbnormal) AlertRed else TextDark,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = "No readings available.",
+                                    color = TextMuted,
+                                    fontSize = 13.sp
                                 )
                             }
 
-                            if (index < minOf(6, data.logs.size) - 1) {
-                                HorizontalDivider(color = DividerColor)
+                            val recent = data.logs.take(6)
+                            recent.forEachIndexed { index, log ->
+                                val limitsDifferFromCurrent =
+                                    abs(log.minLimit - data.storage.minTemperature) > 0.005 ||
+                                        abs(log.maxLimit - data.storage.maxTemperature) > 0.005
+                                val subtitle = buildString {
+                                    append(if (log.isAbnormal) "Abnormal" else "Normal")
+                                    if (limitsDifferFromCurrent) {
+                                        append(" · Limit then: ")
+                                        append(formatTemp(log.minLimit))
+                                        append("–")
+                                        append(formatTemp(log.maxLimit))
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .background(
+                                                    if (log.isAbnormal) AlertRed else NormalGreen,
+                                                    CircleShape
+                                                )
+                                        )
+
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = formatTime(log.recordedAt),
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = TextDark
+                                            )
+                                            Text(
+                                                text = subtitle,
+                                                fontSize = 11.sp,
+                                                color = TextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.width(8.dp))
+
+                                    Text(
+                                        text = formatTemp(log.temperature),
+                                        style = TabularDigitsStyle,
+                                        color = if (log.isAbnormal) AlertRed else TextDark,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                if (index < recent.size - 1) {
+                                    HorizontalDivider(color = DividerColor)
+                                }
                             }
                         }
                     }
@@ -316,26 +387,35 @@ fun TemperatureScreen(
             }
         }
 
-        if (showLimitEditor) {
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+
+        if (showLimitEditor && canEditLimits) {
             uiState.snapshot?.let { data ->
                 EditTemperatureLimitsDialog(
+                    storageId = data.storage.storageId,
                     storageName = data.storage.storageName,
                     currentMin = data.storage.minTemperature,
                     currentMax = data.storage.maxTemperature,
                     isSaving = uiState.savingLimits,
                     saveError = uiState.limitSaveError,
+                    onClearSaveError = { viewModel.clearLimitSaveError() },
                     onDismiss = {
-                        showLimitEditor = false
-                        viewModel.clearLimitSaveError()
+                        if (!uiState.savingLimits) {
+                            showLimitEditor = false
+                            viewModel.clearLimitSaveError()
+                        }
                     },
                     onSave = { newMin, newMax ->
                         viewModel.updateLimits(
                             storageId = data.storage.storageId,
                             minimum = newMin,
                             maximum = newMax
-                        ) {
-                            showLimitEditor = false
-                        }
+                        )
                     }
                 )
             }
@@ -370,7 +450,8 @@ private fun TemperatureErrorBanner(
             )
             TextButton(
                 onClick = onRetry,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
                 Text(
                     text = "Retry",
@@ -406,7 +487,7 @@ private fun TemperatureHero(data: TemperatureSnapshot) {
         statusLabel = statusLabel,
         statusColor = statusColor,
         temperatureText = latest?.let { formatTemp(it.temperature) } ?: "--",
-        footerText = latest?.let { "Recorded ${formatTime(it.recordedAt)}" }
+        footerText = latest?.let { "Recorded ${formatTime(it.recordedAt)} MYT" }
             ?: "Waiting for sensor readings"
     )
 }
@@ -535,12 +616,13 @@ private fun MetricCard(
             Text(
                 text = title,
                 color = TextMuted,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.8.sp
             )
             Text(
                 text = value,
+                style = TabularDigitsStyle,
                 color = TextDark,
                 fontSize = 24.sp,
                 fontWeight = FontWeight.SemiBold
@@ -549,16 +631,23 @@ private fun MetricCard(
     }
 }
 
+private data class ChartPoint(
+    val log: TemperatureLog,
+    val instant: Instant,
+    val isOutsideCurrentLimits: Boolean
+)
+
 @Composable
 private fun TemperatureChart(
     logs: List<TemperatureLog>,
     storage: StorageArea
 ) {
-    val ordered = remember(logs) {
-        logs.sortedBy {
-            runCatching { OffsetDateTime.parse(it.recordedAt).toInstant() }
-                .getOrDefault(Instant.EPOCH)
-        }
+    val points = remember(logs, storage.minTemperature, storage.maxTemperature) {
+        logs.map { log ->
+            val ts = parseInstant(log.recordedAt) ?: Instant.EPOCH
+            val outside = log.temperature < storage.minTemperature || log.temperature > storage.maxTemperature
+            ChartPoint(log = log, instant = ts, isOutsideCurrentLimits = outside)
+        }.sortedBy { it.instant }
     }
 
     Surface(
@@ -573,14 +662,27 @@ private fun TemperatureChart(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "Temperature over time",
-                color = TextDark,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 15.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Temperature over time",
+                    color = TextDark,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp
+                )
+                Text(
+                    text = "Target: ${formatTemp(storage.minTemperature)} – ${formatTemp(storage.maxTemperature)}",
+                    style = TabularDigitsStyle,
+                    color = ChartLineBlue,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
 
-            if (ordered.size < 2) {
+            if (points.size < 2) {
                 Text(
                     text = "At least 2 readings are needed to plot a trend. Pull down to refresh",
                     color = ChartAxisText,
@@ -590,42 +692,69 @@ private fun TemperatureChart(
             }
 
             val minValue = minOf(
-                ordered.minOf { it.temperature }.toFloat(),
+                points.minOf { it.log.temperature }.toFloat(),
                 storage.minTemperature.toFloat()
             ) - 2f
 
             val maxValue = maxOf(
-                ordered.maxOf { it.temperature }.toFloat(),
+                points.maxOf { it.log.temperature }.toFloat(),
                 storage.maxTemperature.toFloat()
             ) + 2f
 
-            Text(
-                text = formatTemp(maxValue.toDouble()),
-                style = TabularDigitsStyle,
-                color = ChartAxisText,
-                fontSize = 11.sp
-            )
+            val firstEpoch = points.first().instant.toEpochMilli()
+            val lastEpoch = points.last().instant.toEpochMilli()
+            val spanMillis = (lastEpoch - firstEpoch).coerceAtLeast(0L)
+            val gapThresholdMillis = 5L * 60L * 1000L // >5 min gap renders dashed segment to highlight outages
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "High ${formatTemp(maxValue.toDouble())}",
+                    style = TabularDigitsStyle,
+                    color = ChartAxisText,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = "Max limit ${formatTemp(storage.maxTemperature)}",
+                    style = TabularDigitsStyle,
+                    color = ChartLineBlue,
+                    fontSize = 11.sp
+                )
+            }
 
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(200.dp)
+                    .semantics {
+                        contentDescription =
+                            "Temperature trend chart with ${points.size} readings from ${formatTimeShort(points.first().log.recordedAt)} to ${formatTimeShort(points.last().log.recordedAt)}"
+                    }
             ) {
                 val pad = 8.dp.toPx()
                 val plotWidth = size.width - pad * 2f
                 val plotHeight = size.height - pad * 2f
+                val tempSpan = (maxValue - minValue).coerceAtLeast(0.1f)
+
+                fun xPosition(index: Int, pt: ChartPoint): Float {
+                    return if (spanMillis > 0L) {
+                        val ratio = (pt.instant.toEpochMilli() - firstEpoch).toFloat() / spanMillis.toFloat()
+                        pad + ratio.coerceIn(0f, 1f) * plotWidth
+                    } else {
+                        pad + (index.toFloat() / (points.size - 1).toFloat()) * plotWidth
+                    }
+                }
 
                 fun yPosition(temp: Float): Float =
-                    size.height - pad -
-                        ((temp - minValue) / (maxValue - minValue)) * plotHeight
+                    size.height - pad - ((temp - minValue) / tempSpan) * plotHeight
 
-                val step = plotWidth / (ordered.size - 1)
-
-                // Shaded allowed-range band between min and max limits
+                // Shaded allowed-range band between current min and max limits
                 val yMaxLimit = yPosition(storage.maxTemperature.toFloat())
                 val yMinLimit = yPosition(storage.minTemperature.toFloat())
                 val bandTop = minOf(yMaxLimit, yMinLimit)
-                val bandHeight = kotlin.math.abs(yMinLimit - yMaxLimit)
+                val bandHeight = abs(yMinLimit - yMaxLimit)
                 drawRect(
                     color = ChartLineBlue.copy(alpha = 0.09f),
                     topLeft = Offset(pad, bandTop),
@@ -642,61 +771,98 @@ private fun TemperatureChart(
                     )
                 }
 
-                val dashEffect = PathEffect.dashPathEffect(
-                    floatArrayOf(6.dp.toPx(), 4.dp.toPx()),
-                    0f
-                )
+                val limitDash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
                 listOf(yMaxLimit, yMinLimit).forEach { y ->
                     drawLine(
-                        color = ChartLineBlue.copy(alpha = 0.5f),
+                        color = ChartLineBlue.copy(alpha = 0.55f),
                         start = Offset(pad, y),
                         end = Offset(size.width - pad, y),
                         strokeWidth = 1.dp.toPx(),
-                        pathEffect = dashEffect
+                        pathEffect = limitDash
                     )
                 }
 
-                val path = Path()
-                ordered.forEachIndexed { index, reading ->
-                    val x = pad + index * step
-                    val y = yPosition(reading.temperature.toFloat())
-                    if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                val coords = points.mapIndexed { index, pt ->
+                    Offset(xPosition(index, pt), yPosition(pt.log.temperature.toFloat()))
                 }
 
-                drawPath(
-                    path = path,
-                    color = ChartLineBlue,
-                    style = Stroke(
-                        width = 2.5.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
+                // Draw solid segments for continuous readings, dashed across >5m sensor outage gaps
+                val gapDash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 5.dp.toPx()), 0f)
+                val solidStroke = Stroke(
+                    width = 2.5.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
                 )
 
-                ordered.forEachIndexed { index, reading ->
-                    val center = Offset(
-                        pad + index * step,
-                        yPosition(reading.temperature.toFloat())
-                    )
+                var segmentPath = Path().apply { moveTo(coords.first().x, coords.first().y) }
+                for (i in 1 until coords.size) {
+                    val dt = points[i].instant.toEpochMilli() - points[i - 1].instant.toEpochMilli()
+                    if (dt > gapThresholdMillis) {
+                        drawPath(path = segmentPath, color = ChartLineBlue, style = solidStroke)
+                        drawLine(
+                            color = ChartAxisText.copy(alpha = 0.45f),
+                            start = coords[i - 1],
+                            end = coords[i],
+                            strokeWidth = 1.5.dp.toPx(),
+                            pathEffect = gapDash
+                        )
+                        segmentPath = Path().apply { moveTo(coords[i].x, coords[i].y) }
+                    } else {
+                        segmentPath.lineTo(coords[i].x, coords[i].y)
+                    }
+                }
+                drawPath(path = segmentPath, color = ChartLineBlue, style = solidStroke)
+
+                coords.forEachIndexed { index, center ->
+                    val abnormalNow = points[index].isOutsideCurrentLimits
                     drawCircle(
                         color = Color.White,
                         radius = 4.5.dp.toPx(),
                         center = center
                     )
                     drawCircle(
-                        color = if (reading.isAbnormal) ChartAlertRed else ChartLineBlue,
-                        radius = if (reading.isAbnormal) 3.5.dp.toPx() else 3.dp.toPx(),
+                        color = if (abnormalNow) ChartAlertRed else ChartLineBlue,
+                        radius = if (abnormalNow) 3.5.dp.toPx() else 3.dp.toPx(),
                         center = center
                     )
                 }
             }
 
-            Text(
-                text = formatTemp(minValue.toDouble()),
-                style = TabularDigitsStyle,
-                color = ChartAxisText,
-                fontSize = 11.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Low ${formatTemp(minValue.toDouble())}",
+                    style = TabularDigitsStyle,
+                    color = ChartAxisText,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = "Min limit ${formatTemp(storage.minTemperature)}",
+                    style = TabularDigitsStyle,
+                    color = ChartLineBlue,
+                    fontSize = 11.sp
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = formatTime(points.first().log.recordedAt),
+                    style = TabularDigitsStyle,
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = "${formatTime(points.last().log.recordedAt)} MYT",
+                    style = TabularDigitsStyle,
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
 
             HorizontalDivider(color = DividerColor)
 
@@ -714,7 +880,7 @@ private fun TemperatureChart(
                             .background(ChartLineBlue, CircleShape)
                     )
                     Text(
-                        text = "Within limits",
+                        text = "Within current limits",
                         color = ChartAxisText,
                         fontSize = 11.sp
                     )
@@ -729,7 +895,7 @@ private fun TemperatureChart(
                             .background(ChartAlertRed, CircleShape)
                     )
                     Text(
-                        text = "Outside limits",
+                        text = "Outside current limits",
                         color = ChartAxisText,
                         fontSize = 11.sp
                     )
@@ -752,36 +918,48 @@ private fun SectionHeading(title: String) {
 private fun formatTemp(value: Double): String =
     String.format(Locale.US, "%.1f°C", value)
 
-private fun formatTime(value: String): String {
-    return runCatching {
-        OffsetDateTime.parse(value)
-            .atZoneSameInstant(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH))
-    }.getOrElse { value }
-}
+private fun parseInstant(value: String): Instant? =
+    runCatching { OffsetDateTime.parse(value).toInstant() }
+        .recoverCatching { Instant.parse(value) }
+        .getOrNull()
+
+private fun formatTime(value: String): String =
+    parseInstant(value)?.atZone(MalaysiaZone)?.format(DateTimeFmt) ?: value
+
+private fun formatTimeShort(value: String): String =
+    parseInstant(value)?.atZone(MalaysiaZone)?.format(TimeOnlyFmt) ?: value
 
 @Composable
 private fun EditTemperatureLimitsDialog(
+    storageId: Long,
     storageName: String,
     currentMin: Double,
     currentMax: Double,
     isSaving: Boolean,
     saveError: String?,
+    onClearSaveError: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Double, Double) -> Unit
 ) {
-    var minInput by remember(currentMin) { mutableStateOf(currentMin.toString()) }
-    var maxInput by remember(currentMax) { mutableStateOf(currentMax.toString()) }
+    // Keyed only on storageId so 20s background polls never wipe what Admin is typing
+    var minInput by rememberSaveable(storageId) { mutableStateOf(currentMin.toString()) }
+    var maxInput by rememberSaveable(storageId) { mutableStateOf(currentMax.toString()) }
 
-    val minValue = minInput.trim().toDoubleOrNull()
-    val maxValue = maxInput.trim().toDoubleOrNull()
+    val minValue = minInput.trim().replace(',', '.').toDoubleOrNull()
+    val maxValue = maxInput.trim().replace(',', '.').toDoubleOrNull()
 
-    val isValid =
-        minValue != null &&
-            maxValue != null &&
-            minValue.isFinite() &&
-            maxValue.isFinite() &&
-            minValue < maxValue
+    val validationMessage = when {
+        minValue == null || maxValue == null || !minValue.isFinite() || !maxValue.isFinite() ->
+            "Enter valid numbers for both minimum and maximum."
+        minValue < MIN_SENSOR_TEMP_C ->
+            "Minimum temperature cannot be below -55°C (DS18B20 range)."
+        maxValue > MAX_SENSOR_TEMP_C ->
+            "Maximum temperature cannot exceed 125°C (DS18B20 range)."
+        minValue >= maxValue ->
+            "Minimum temperature must be lower than maximum temperature."
+        else -> null
+    }
+    val isValid = validationMessage == null
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = Navy,
@@ -790,6 +968,7 @@ private fun EditTemperatureLimitsDialog(
         unfocusedLabelColor = TextMuted,
         focusedContainerColor = Color.White,
         unfocusedContainerColor = Color.White,
+        disabledContainerColor = Color(0xFFF8FAFC),
         cursorColor = Navy
     )
 
@@ -806,9 +985,12 @@ private fun EditTemperatureLimitsDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
-                    text = "Set the allowed temperature range for $storageName. Negative values (e.g. -18) are supported.",
+                    text = "Set the allowed temperature range for $storageName (-55°C to 125°C). Negative values (e.g. -18) are supported.",
                     color = TextMuted,
                     fontSize = 13.sp
                 )
@@ -816,7 +998,10 @@ private fun EditTemperatureLimitsDialog(
                 // KeyboardType.Text ensures minus (-) key is accessible on all Android keyboards
                 OutlinedTextField(
                     value = minInput,
-                    onValueChange = { minInput = it },
+                    onValueChange = {
+                        minInput = it
+                        if (saveError != null) onClearSaveError()
+                    },
                     label = { Text("Minimum Temperature (°C)") },
                     singleLine = true,
                     enabled = !isSaving,
@@ -828,7 +1013,10 @@ private fun EditTemperatureLimitsDialog(
 
                 OutlinedTextField(
                     value = maxInput,
-                    onValueChange = { maxInput = it },
+                    onValueChange = {
+                        maxInput = it
+                        if (saveError != null) onClearSaveError()
+                    },
                     label = { Text("Maximum Temperature (°C)") },
                     singleLine = true,
                     enabled = !isSaving,
@@ -838,20 +1026,28 @@ private fun EditTemperatureLimitsDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (!isValid) {
+                if (validationMessage != null) {
                     Text(
-                        text = "Enter valid numbers. Minimum must be lower than maximum.",
+                        text = validationMessage,
                         color = AlertRedDark,
                         fontSize = 12.sp
                     )
                 }
 
-                if (saveError != null) {
-                    Text(
-                        text = saveError,
-                        color = AlertRedDark,
-                        fontSize = 12.sp
-                    )
+                if (!saveError.isNullOrBlank()) {
+                    Surface(
+                        shape = FieldShape,
+                        color = AlertRedBg,
+                        border = BorderStroke(1.dp, AlertRedBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = saveError,
+                            color = AlertRedDark,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
                 }
             }
         },
@@ -864,15 +1060,22 @@ private fun EditTemperatureLimitsDialog(
                     contentColor = Color.White
                 ),
                 onClick = {
-                    if (isValid) {
-                        onSave(minValue!!, maxValue!!)
+                    if (isValid && minValue != null && maxValue != null) {
+                        onSave(minValue, maxValue)
                     }
                 }
             ) {
-                Text(
-                    text = if (isSaving) "Saving..." else "Save Limits",
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving…", fontWeight = FontWeight.SemiBold)
+                } else {
+                    Text("Save Limits", fontWeight = FontWeight.SemiBold)
+                }
             }
         },
         dismissButton = {
@@ -889,15 +1092,13 @@ private fun EditTemperatureLimitsDialog(
 @Composable
 private fun SensorConnectionIndicator(
     lastReadingAt: String?,
-    currentTime: Instant,
+    serverNow: Instant,
     serverReachable: Boolean,
     isLoading: Boolean = false
 ) {
-    val lastReading = lastReadingAt?.let {
-        runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull()
-    }
+    val lastReading = lastReadingAt?.let { parseInstant(it) }
     val secondsSinceReading = lastReading?.let {
-        Duration.between(it, currentTime).seconds
+        Duration.between(it, serverNow).seconds
     }
     val connected = serverReachable &&
         secondsSinceReading != null &&
@@ -923,8 +1124,8 @@ private fun SensorConnectionIndicator(
     ) {
         Row(
             modifier = Modifier
-                .height(34.dp)
-                .padding(horizontal = 12.dp),
+                .heightIn(min = 38.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -969,16 +1170,16 @@ private fun AlertsStatusButton(
 
     Surface(
         onClick = onClick,
-        modifier = modifier.semantics {
-            contentDescription = "Open temperature alerts: $label"
-        },
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .semantics {
+                contentDescription = "Open temperature alerts: $label"
+            },
         color = accent.copy(alpha = 0.12f),
         shape = RoundedCornerShape(50.dp)
     ) {
         Row(
-            modifier = Modifier
-                .height(34.dp)
-                .padding(horizontal = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {

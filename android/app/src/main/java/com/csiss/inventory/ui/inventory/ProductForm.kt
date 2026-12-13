@@ -10,10 +10,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalInspectionMode
 import com.csiss.inventory.data.CategoryOption
 import com.csiss.inventory.data.UnitOption
 import com.csiss.inventory.data.addInventoryOption
@@ -28,6 +28,7 @@ internal fun ProductForm(
     product: Product?,
     back: () -> Unit,
     isAdmin: Boolean,
+    saving: Boolean = false,
     save: (String, CategoryOption, UnitOption, Uri?, Double, String) -> Unit
 ) {
     var name by rememberSaveable(product?.id) { mutableStateOf(product?.name.orEmpty()) }
@@ -74,39 +75,74 @@ internal fun ProductForm(
     }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { ScreenTitle(if (product == null) "Add product" else "Edit product", "Complete the required information.", back) }
-        item { Field(name, { name = it }, "Product name *") }
+        item {
+            ScreenTitle(
+                title = if (product == null) "Add product" else "Edit product",
+                caption = "Complete the required information.",
+                back = back,
+                backEnabled = !saving
+            )
+        }
+        item {
+            Field(
+                value = name,
+                onChange = {
+                    name = it
+                    error = ""
+                },
+                label = "Product name *",
+                enabled = !saving
+            )
+        }
         if (optionsLoading) item { Text("Loading categories and units…") }
         if (optionsError) item {
             Text("Couldn't load categories and units.", color = Red)
-            TextButton(onClick = { optionsRetry++ }) { Text("Retry") }
+            TextButton(enabled = !saving, onClick = { optionsRetry++ }) { Text("Retry") }
         }
         item {
-            Choice("Category", category, categories.map { it.name }, optionsReady,
+            Choice(
+                label = "Category",
+                value = category,
+                options = categories.map { it.name },
+                enabled = optionsReady && !saving,
                 onAdd = if (isAdmin) ({
                     optionName = ""
                     optionError = ""
                     adding = "category"
                 }) else null,
-                choose = { category = it }
+                choose = {
+                    category = it
+                    error = ""
+                }
             )
         }
         if (isAdmin) item {
             Field(
-                minimumStock,
-                { minimumStock = it },
-                "Minimum stock",
-                KeyboardType.Decimal
+                value = minimumStock,
+                onChange = {
+                    minimumStock = it
+                    error = ""
+                },
+                label = "Minimum stock",
+                keyboard = KeyboardType.Decimal,
+                enabled = !saving
             )
         }
         item {
-            Choice("Unit", unit, units.map { it.name }, optionsReady,
+            Choice(
+                label = "Unit",
+                value = unit,
+                options = units.map { it.name },
+                enabled = optionsReady && !saving,
                 onAdd = if (isAdmin) ({
                     optionName = ""
                     optionError = ""
                     adding = "unit"
                 }) else null,
-                choose = { unit = it }
+                choose = {
+                    unit = it
+                    error = ""
+                }
             )
         }
         item {
@@ -114,12 +150,14 @@ internal fun ProductForm(
                 value = description,
                 onValueChange = { description = it },
                 label = { Text("Description (optional)") },
+                enabled = !saving,
                 modifier = Modifier.fillMaxWidth(),
                 shape = Shape,
                 minLines = 3,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = White,
                     unfocusedContainerColor = White,
+                    disabledContainerColor = Background,
                     focusedBorderColor = Blue,
                     unfocusedBorderColor = Line,
                     focusedTextColor = Ink,
@@ -138,14 +176,16 @@ internal fun ProductForm(
                     Box(Modifier.fillMaxWidth().height(160.dp)) {
                         ProductThumbnail(
                             uri = photo,
-                            imagePath = if (photo == null) savedImagePath else null
+                            imagePath = if (photo == null) savedImagePath else null,
+                            productName = name
                         )
                     }
                 }
 
                 OutlinedButton(
                     onClick = { photoPicker.launch("image/*") },
-                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = Shape,
                     border = BorderStroke(1.dp, Line),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Blue)
@@ -156,25 +196,30 @@ internal fun ProductForm(
         }
         if (error.isNotEmpty()) item { Text(error, color = Red) }
         item {
-            PrimaryButton(if (product == null) "Save product" else "Update product", onClick = {
-                val minimum = if (isAdmin) {
-                    minimumStock.trim().replace(',', '.').toDoubleOrNull()
-                } else {
-                    product?.minimum ?: 0.0
+            PrimaryButton(
+                label = if (product == null) "Save product" else "Update product",
+                enabled = !saving,
+                loading = saving,
+                onClick = {
+                    val minimum = if (isAdmin) {
+                        minimumStock.trim().replace(',', '.').toDoubleOrNull()
+                    } else {
+                        product?.minimum ?: 0.0
+                    }
+                    val selectedCategory = categories.firstOrNull { it.name.equals(category, ignoreCase = true) }
+                    val selectedUnit = units.firstOrNull { it.name.equals(unit, ignoreCase = true) }
+                    error = when {
+                        !optionsReady -> "Wait for categories and units to load."
+                        name.isBlank() || selectedCategory == null || selectedUnit == null -> "Complete all required fields."
+                        minimum == null || !minimum.isFinite() || minimum < 0 ->
+                            "Enter a valid minimum stock of zero or more."
+                        else -> ""
+                    }
+                    if (error.isEmpty() && selectedCategory != null && selectedUnit != null && minimum != null) {
+                        save(name.trim(), selectedCategory, selectedUnit, photo, minimum, description.trim())
+                    }
                 }
-                val selectedCategory = categories.firstOrNull { it.name.equals(category, ignoreCase = true) }
-                val selectedUnit = units.firstOrNull { it.name.equals(unit, ignoreCase = true) }
-                error = when {
-                    !optionsReady -> "Wait for categories and units to load."
-                    name.isBlank() || selectedCategory == null || selectedUnit == null -> "Complete all required fields."
-                    minimum == null || !minimum.isFinite() || minimum < 0 ->
-                        "Enter a valid minimum stock of zero or more."
-                    else -> ""
-                }
-                if (error.isEmpty()  && selectedCategory != null && selectedUnit != null && minimum != null) {
-                    save(name.trim(), selectedCategory,  selectedUnit, photo, minimum, description.trim())
-                }
-            })
+            )
         }
     }
     adding?.let { label ->
@@ -184,8 +229,11 @@ internal fun ProductForm(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     OutlinedTextField(
-                        value = optionName, onValueChange = { optionName = it },
-                        label = { Text("Name") }, singleLine = true,
+                        value = optionName,
+                        onValueChange = { optionName = it },
+                        label = { Text("Name") },
+                        singleLine = true,
+                        enabled = !optionSaving,
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (optionError.isNotEmpty()) Text(optionError, color = Red)

@@ -50,6 +50,12 @@ internal fun ProductList(
         .distinct()
         .sortedWith(String.CASE_INSENSITIVE_ORDER)
 
+    LaunchedEffect(categories) {
+        if (selectedCategory != null && selectedCategory !in categories) {
+            selectedCategory = null
+        }
+    }
+
     val searchTerm = search.trim()
     val hasFilters = selectedStatus != null || selectedCategory != null
     val filtered = visibleProducts.filter { product ->
@@ -124,9 +130,10 @@ internal fun ProductList(
                             valueColor = Color(0xFFFFB7C5)
                         ),
                         SummaryStat(
-                            label = "EXPIRING ≤7D",
-                            value = visibleProducts.count {
-                                it.status(today) == StockStatus.Near
+                            label = "EXPIRY ALERTS",
+                            value = visibleProducts.count { product ->
+                                val status = product.status(today)
+                                status == StockStatus.Near || status == StockStatus.Expired
                             }.toString(),
                             valueColor = Color(0xFF9BE8CA)
                         )

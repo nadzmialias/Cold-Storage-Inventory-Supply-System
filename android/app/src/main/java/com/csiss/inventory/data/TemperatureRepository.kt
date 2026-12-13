@@ -1,18 +1,22 @@
 package com.csiss.inventory.data
 
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
-import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.time.Instant
+import java.time.OffsetDateTime
 
-// =====================================
-// 1. STORAGE AREA MODEL
-// =====================================
+const val MIN_SENSOR_TEMP_C = -55.0
+const val MAX_SENSOR_TEMP_C = 125.0
 
 @Serializable
 data class StorageArea(
@@ -28,10 +32,6 @@ data class StorageArea(
     @SerialName("max_temperature")
     val maxTemperature: Double
 )
-
-// =====================================
-// 2. TEMPERATURE LOG MODEL
-// =====================================
 
 @Serializable
 data class TemperatureLog(
@@ -53,14 +53,13 @@ data class TemperatureLog(
         get() = temperature < minLimit || temperature > maxLimit
 }
 
-// =====================================
-// 3. SYSTEM ALERT MODEL
-// =====================================
-
 @Serializable
 data class TemperatureAlert(
     @SerialName("alert_id")
     val alertId: Long,
+
+    @SerialName("alert_type")
+    val alertType: String = "TEMP_OUT_OF_RANGE",
 
     val title: String,
     val message: String,
@@ -70,91 +69,53 @@ data class TemperatureAlert(
     val createdAt: String
 )
 
-// =====================================
-// 4. COMBINED DATA
-// =====================================
+@Serializable
+private data class TemperatureDashboardResponse(
+    @SerialName("server_now")
+    val serverNow: String? = null,
+    @SerialName("storage_areas")
+    val storageAreas: List<StorageArea> = emptyList(),
+    val storage: StorageArea,
+    val logs: List<TemperatureLog> = emptyList(),
+    val alerts: List<TemperatureAlert> = emptyList()
+)
 
 data class TemperatureSnapshot(
     val storage: StorageArea,
+    val storageAreas: List<StorageArea> = listOf(storage),
     val logs: List<TemperatureLog>,
-    val alerts: List<TemperatureAlert>
+    val alerts: List<TemperatureAlert>,
+    val serverNow: Instant? = null
 )
-
-// =====================================
-// 5. TEMPERATURE REPOSITORY
-// =====================================
 
 class TemperatureRepository {
 
     private val client
         get() = SupabaseClientProvider.client
 
-    suspend fun loadLive(): TemperatureSnapshot = withContext(Dispatchers.IO) {
-        val storage = client.from("storage_areas")
-            .select(
-                columns = Columns.raw(
-                    "storage_id,storage_name,min_temperature,max_temperature"
-                )
-            ) {
-                filter {
-                    eq("is_active", true)
+    suspend fun loadLive(storageId: Long? = null): TemperatureSnapshot = withContext(Dispatchers.IO) {
+        val response = client.postgrest
+            .rpc(
+                "temperature_dashboard",
+                buildJsonObject {
+                    put("p_storage_id", storageId?.let { JsonPrimitive(it) } ?: JsonNull)
                 }
-                order(
-                    column = "storage_id",
-                    order = Order.ASCENDING
-                )
-                limit(1)
-            }
-            .decodeList<StorageArea>()
-            .firstOrNull()
-            ?: error("No active storage area is set up.")
-
-        coroutineScope {
-            val logsDeferred = async {
-                client.from("temperature_logs")
-                    .select(
-                        columns = Columns.raw(
-                            "log_id,temperature,recorded_at," +
-                                "min_limit_at_reading,max_limit_at_reading"
-                        )
-                    ) {
-                        filter {
-                            eq("storage_id", storage.storageId)
-                        }
-                        order(
-                            column = "recorded_at",
-                            order = Order.DESCENDING
-                        )
-                        limit(20)
-                    }
-                    .decodeList<TemperatureLog>()
-            }
-
-            val alertsDeferred = async {
-                client.from("system_alerts")
-                    .select(
-                        columns = Columns.raw(
-                            "alert_id,title,message,status,created_at"
-                        )
-                    ) {
-                        filter {
-                            eq("alert_type", "TEMP_OUT_OF_RANGE")
-                        }
-                        order(
-                            column = "created_at",
-                            order = Order.DESCENDING
-                        )
-                        limit(100)
-                    }
-                    .decodeList<TemperatureAlert>()
-            }
-
-            TemperatureSnapshot(
-                storage = storage,
-                logs = logsDeferred.await(),
-                alerts = alertsDeferred.await()
             )
+            .decodeAs<TemperatureDashboardResponse>()
+
+        val parsedServerNow = response.serverNow?.let { raw ->
+            runCatching { OffsetDateTime.parse(raw).toInstant() }
+                .recoverCatching { Instant.parse(raw) }
+                .getOrNull()
         }
+
+        TemperatureSnapshot(
+            storage = response.storage,
+            storageAreas = response.storageAreas.ifEmpty { listOf(response.storage) },
+            logs = response.logs,
+            alerts = response.alerts,
+            serverNow = parsedServerNow
+        )
     }
 
     suspend fun updateLimits(
@@ -162,19 +123,24 @@ class TemperatureRepository {
         minimum: Double,
         maximum: Double
     ): StorageArea = withContext(Dispatchers.IO) {
-        require(
-            minimum.isFinite() &&
-                maximum.isFinite() &&
-                minimum < maximum
-        ) {
-            "Invalid temperature limits"
+        require(minimum.isFinite() && maximum.isFinite()) {
+            "Enter valid temperature numbers."
+        }
+        val roundedMin = BigDecimal.valueOf(minimum).setScale(2, RoundingMode.HALF_UP).toDouble()
+        val roundedMax = BigDecimal.valueOf(maximum).setScale(2, RoundingMode.HALF_UP).toDouble()
+
+        require(roundedMin >= MIN_SENSOR_TEMP_C && roundedMax <= MAX_SENSOR_TEMP_C) {
+            "Limits must stay within DS18B20 sensor range (-55°C to 125°C)."
+        }
+        require(roundedMin < roundedMax) {
+            "Minimum temperature must be lower than maximum temperature."
         }
 
         client.from("storage_areas")
             .update(
                 {
-                    set("min_temperature", minimum)
-                    set("max_temperature", maximum)
+                    set("min_temperature", roundedMin)
+                    set("max_temperature", roundedMax)
                 }
             ) {
                 select(

@@ -6,18 +6,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.ExperimentalMaterial3Api
-import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
-import androidx.compose.ui.Alignment
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
-import com.csiss.inventory.data.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 
 private enum class SupplierPage {
     List, Details, Add, Edit
@@ -28,65 +25,85 @@ private enum class SupplierPage {
 fun SupplierScreen(
     modifier: Modifier = Modifier,
     userRole: String = "STAFF",
-    onHome: (() -> Unit)? = null,
-    onAlerts: (() -> Unit)? = null,
-    onProfile: (() -> Unit)? = null
+    viewModel: SupplierViewModel = viewModel()
 ) {
     val isAdmin = userRole == "ADMIN"
     val isPreview = LocalInspectionMode.current
-    val scope = rememberCoroutineScope()
-
-    var databaseStatus by remember { mutableStateOf("") }
-    var isSaving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf("") }
-    var noticeDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var isRefreshing by remember { mutableStateOf(!isPreview) }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var hasLoadedData by remember { mutableStateOf(isPreview) }
-    var manualRefreshPending by remember { mutableStateOf(false) }
+    val uiState by viewModel.uiState.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
 
-    val requestRefresh: () -> Unit = {
-        if (!isPreview && !isRefreshing && !manualRefreshPending) {
-            manualRefreshPending = true
-            reloadKey++
-        }
-    }
-    val suppliers = remember { mutableStateListOf<Supplier>() }
-
-    // Fetch suppliers on launch and refresh
-    LaunchedEffect(isPreview, reloadKey) {
-        if (isPreview) return@LaunchedEffect
-
-        isRefreshing = true
-        try {
-            val list = loadSuppliersData()
-            suppliers.clear()
-            suppliers.addAll(list)
-            hasLoadedData = true
-            databaseStatus = ""
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            android.util.Log.e("SupplierRead", "Failed to load suppliers", error)
-            databaseStatus = "Couldn't load suppliers. Check network/Supabase."
-        } finally {
-            isRefreshing = false
-            manualRefreshPending = false
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.loadIfNeeded()
         }
     }
 
-    var page by remember { mutableStateOf(SupplierPage.List) }
-    var selectedId by remember { mutableStateOf<Long?>(null) }
+    var page by rememberSaveable { mutableStateOf(SupplierPage.List) }
+    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
-    var deleteDialog by remember { mutableStateOf(false) }
-    var toggleDialog by remember { mutableStateOf(false) }
+    var deleteDialog by rememberSaveable { mutableStateOf(false) }
+    var toggleDialog by rememberSaveable { mutableStateOf(false) }
+    var noticeTitle by rememberSaveable { mutableStateOf<String?>(null) }
+    var noticeMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val selected = suppliers.firstOrNull { it.id == selectedId }
+    val selected = remember(uiState.suppliers, selectedId) {
+        uiState.suppliers.firstOrNull { it.id == selectedId }
+    }
+
+    // Enforce Admin-only access to Add/Edit routes outside composition
+    LaunchedEffect(page, isAdmin) {
+        if (!isAdmin && (page == SupplierPage.Add || page == SupplierPage.Edit)) {
+            page = SupplierPage.List
+            deleteDialog = false
+            toggleDialog = false
+        }
+    }
+
+    // Return safely to List if the selected supplier is no longer present after a refresh
+    LaunchedEffect(page, selected, uiState.hasLoadedData) {
+        if ((page == SupplierPage.Details || page == SupplierPage.Edit) &&
+            uiState.hasLoadedData &&
+            selected == null
+        ) {
+            page = SupplierPage.List
+            selectedId = null
+            deleteDialog = false
+            toggleDialog = false
+        }
+    }
+
+    // Handle one-shot ViewModel events
+    LaunchedEffect(uiState.event) {
+        when (val event = uiState.event) {
+            is SupplierEvent.Invited -> {
+                page = SupplierPage.List
+                noticeTitle = event.title
+                noticeMessage = event.message
+                viewModel.consumeEvent()
+            }
+            SupplierEvent.Updated -> {
+                page = SupplierPage.Details
+                viewModel.consumeEvent()
+            }
+            SupplierEvent.StatusUpdated -> {
+                toggleDialog = false
+                viewModel.consumeEvent()
+            }
+            SupplierEvent.Deleted -> {
+                deleteDialog = false
+                selectedId = null
+                page = SupplierPage.List
+                viewModel.consumeEvent()
+            }
+            null -> Unit
+        }
+    }
+
+    val isBusy = uiState.isSaving || uiState.isDeleting || uiState.isToggling
 
     val goBack: () -> Unit = {
-        if (!isSaving) {
-            saveError = ""
+        if (!isBusy) {
+            viewModel.clearSaveError()
             page = when (page) {
                 SupplierPage.Edit -> SupplierPage.Details
                 SupplierPage.Details -> SupplierPage.List
@@ -98,319 +115,321 @@ fun SupplierScreen(
 
     BackHandler(enabled = page != SupplierPage.List, onBack = goBack)
 
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Blue,
-            onPrimary = White,
-            background = Background,
-            surface = White,
-            onSurface = Ink,
-            error = Red
-        )
+    Column(
+        modifier
+            .fillMaxSize()
+            .background(Background)
     ) {
-        Column(
-            modifier
-                .fillMaxSize()
-                .background(Background)
-        ) {
-            if (!isPreview && databaseStatus.isNotEmpty()) {
-                Text(
-                    text = databaseStatus,
-                    color = Red,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-
-            if ((page == SupplierPage.Add || page == SupplierPage.Edit) &&
-                (isSaving || saveError.isNotEmpty())
-            ) {
-                Text(
-                    text = if (isSaving) "Saving supplier…" else saveError,
-                    color = if (isSaving) Ink else Red,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-
-            Box(
-                Modifier
-                    .weight(1f)
+        if (!isPreview && !uiState.loadError.isNullOrBlank() && page == SupplierPage.List) {
+            Row(
+                modifier = Modifier
                     .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                when (page) {
-                    SupplierPage.List -> {
-                        PullToRefreshBox(
-                            isRefreshing = isRefreshing,
-                            onRefresh = requestRefresh,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Background),
-                            state = pullToRefreshState,
-                            indicator = {
-                                CsissLightRefreshIndicator(
-                                    state = pullToRefreshState,
-                                    isRefreshing = isRefreshing,
-                                    modifier = Modifier.align(Alignment.TopCenter)
+                Text(
+                    text = uiState.loadError.orEmpty(),
+                    color = Red,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { viewModel.refresh() },
+                    enabled = !uiState.isRefreshing
+                ) {
+                    Text("Retry", color = Blue)
+                }
+            }
+        }
+
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when (page) {
+                SupplierPage.List -> {
+                    PullToRefreshBox(
+                        isRefreshing = uiState.isRefreshing,
+                        onRefresh = { if (!isPreview) viewModel.refresh() },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Background),
+                        state = pullToRefreshState,
+                        indicator = {
+                            CsissLightRefreshIndicator(
+                                state = pullToRefreshState,
+                                isRefreshing = uiState.isRefreshing,
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            )
+                        }
+                    ) {
+                        SupplierList(
+                            hasLoadedData = uiState.hasLoadedData || isPreview,
+                            suppliers = uiState.suppliers,
+                            search = search,
+                            onSearch = { search = it },
+                            onAdd = if (isAdmin) {
+                                {
+                                    viewModel.clearSaveError()
+                                    page = SupplierPage.Add
+                                }
+                            } else null,
+                            onSelect = { id ->
+                                selectedId = id
+                                page = SupplierPage.Details
+                            },
+                            isRefreshing = uiState.isRefreshing
+                        )
+                    }
+                }
+
+                SupplierPage.Details -> {
+                    selected?.let { current ->
+                        SupplierDetails(
+                            supplier = current,
+                            isAdmin = isAdmin,
+                            back = { page = SupplierPage.List },
+                            edit = {
+                                if (isAdmin) {
+                                    viewModel.clearSaveError()
+                                    page = SupplierPage.Edit
+                                }
+                            },
+                            toggleActive = {
+                                if (isAdmin) {
+                                    viewModel.clearToggleError()
+                                    toggleDialog = true
+                                }
+                            },
+                            delete = {
+                                if (isAdmin) {
+                                    viewModel.clearDeleteError()
+                                    deleteDialog = true
+                                }
+                            }
+                        )
+                    }
+                }
+
+                SupplierPage.Add -> {
+                    if (isAdmin) {
+                        SupplierForm(
+                            supplier = null,
+                            isSaving = uiState.isSaving,
+                            serverError = uiState.saveError,
+                            onClearServerError = { viewModel.clearSaveError() },
+                            back = goBack,
+                            save = { name, contactPerson, phone, email, address, username ->
+                                viewModel.inviteSupplier(
+                                    name = name,
+                                    contactPerson = contactPerson,
+                                    phone = phone,
+                                    email = email,
+                                    address = address,
+                                    username = username
                                 )
                             }
-                        ) {
-                            SupplierList(
-                                hasLoadedData = hasLoadedData,
-                                suppliers = suppliers,
-                                search = search,
-                                onSearch = { search = it },
-                                onAdd = if (isAdmin) {
-                                    {
-                                        saveError = ""
-                                        page = SupplierPage.Add
-                                    }
-                                } else null,
-                                onSelect = { id ->
-                                    selectedId = id
-                                    page = SupplierPage.Details
-                                },
-                                onRefresh = requestRefresh,
-                                isRefreshing = isRefreshing
-                            )
-                        }
+                        )
                     }
+                }
 
-                    SupplierPage.Details -> {
-                        if (selected != null) {
-                            SupplierDetails(
-                                supplier = selected,
-                                back = { page = SupplierPage.List },
-                                edit = {
-                                    saveError = ""
-                                    page = SupplierPage.Edit
-                                },
-                                toggleActive = { toggleDialog = true },
-                                delete = { deleteDialog = true }
-                            )
-                        } else {
-                            page = SupplierPage.List
-                        }
-                    }
-
-                    SupplierPage.Add, SupplierPage.Edit -> {
-                        if (page == SupplierPage.Add && !isAdmin) {
-                            page = SupplierPage.List
-                        } else {
-                            SupplierForm(
-                                supplier = if (page == SupplierPage.Edit) selected else null,
-                                isSaving = isSaving,
-                                back = goBack,
-                                save = { name, contactPerson, phone, email, address, username ->
-                                    isSaving = true
-                                    saveError = ""
-                                    scope.launch {
-                                        try {
-                                            if (selected == null || page == SupplierPage.Add) {
-                                                val created = inviteAndInsertSupplierData(
-                                                    name = name,
-                                                    contactPerson = contactPerson,
-                                                    phone = phone,
-                                                    email = email,
-                                                    address = address,
-                                                    username = username
-                                                )
-                                                suppliers.add(0, created)
-                                                reloadKey++
-                                                page = SupplierPage.List
-                                                noticeDialog = "Supplier Invited" to
-                                                    "${created.name} has been added and an invitation email was sent to ${created.email}."
-                                            } else {
-                                                updateSupplierData(selected.id, name, contactPerson, phone, email, address)
-                                                val index = suppliers.indexOfFirst { it.id == selected.id }
-                                                if (index >= 0) {
-                                                    suppliers[index] = selected.copy(
-                                                        name = name,
-                                                        contactPerson = contactPerson,
-                                                        phone = phone,
-                                                        email = email,
-                                                        address = address
-                                                    )
-                                                }
-                                                page = SupplierPage.Details
-                                            }
-                                        } catch (error: CancellationException) {
-                                            throw error
-                                        } catch (error: SupplierInviteException) {
-                                            android.util.Log.w("SupplierInvite", "${error.code}: ${error.message}")
-                                            when (error.code) {
-                                                "EMAIL_ALREADY_REGISTERED" -> {
-                                                    saveError = ""
-                                                    page = SupplierPage.List
-                                                    noticeDialog = "Account Already Created" to
-                                                        "An account with this email has already been created. Supplier addition has been cancelled."
-                                                }
-                                                "USERNAME_EXISTS", "VALIDATION_ERROR" -> {
-                                                    saveError = error.message
-                                                }
-                                                else -> {
-                                                    saveError = ""
-                                                    page = SupplierPage.List
-                                                    noticeDialog = "Supplier Addition Failed" to
-                                                        "Failed to invite supplier (${error.message}). Supplier addition has failed."
-                                                }
-                                            }
-                                        } catch (error: Exception) {
-                                            android.util.Log.e("SupplierSave", "Save error", error)
-                                            if (page == SupplierPage.Add) {
-                                                saveError = ""
-                                                page = SupplierPage.List
-                                                noticeDialog = "Supplier Addition Failed" to
-                                                    "Failed to send supplier invitation. Supplier addition has failed."
-                                            } else {
-                                                saveError = "Failed to save supplier. Check network."
-                                            }
-                                        } finally {
-                                            isSaving = false
-                                        }
-                                    }
-                                },
-                                delete = if (page == SupplierPage.Edit) {
-                                    { deleteDialog = true }
-                                } else null
-                            )
-                        }
+                SupplierPage.Edit -> {
+                    val current = selected
+                    if (isAdmin && current != null) {
+                        SupplierForm(
+                            supplier = current,
+                            isSaving = uiState.isSaving,
+                            serverError = uiState.saveError,
+                            onClearServerError = { viewModel.clearSaveError() },
+                            back = goBack,
+                            save = { name, contactPerson, phone, email, address, _ ->
+                                viewModel.updateSupplier(
+                                    supplierId = current.id,
+                                    name = name,
+                                    contactPerson = contactPerson,
+                                    phone = phone,
+                                    email = email,
+                                    address = address
+                                )
+                            },
+                            delete = {
+                                viewModel.clearDeleteError()
+                                deleteDialog = true
+                            }
+                        )
                     }
                 }
             }
         }
+    }
 
-        // Delete Confirmation Dialog
-        if (deleteDialog && selected != null) {
-            AlertDialog(
-                onDismissRequest = { deleteDialog = false },
-                title = { Text("Delete Supplier") },
-                text = {
-                    Text("Are you sure you want to permanently delete \"${selected.name}\"?")
-                },
-                confirmButton = {
-                    Button(
-                        colors = ButtonDefaults.buttonColors(containerColor = Red),
-                        onClick = {
-                            scope.launch {
-                                try {
-                                    deleteSupplierData(selected.id)
-                                    suppliers.removeAll { it.id == selected.id }
-                                    selectedId = null
-                                    deleteDialog = false
-                                    page = SupplierPage.List
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    android.util.Log.e("SupplierDelete", "Error", e)
-                                    deleteDialog = false
-                                    noticeDialog = "Unable to Delete Supplier" to
-                                        "This supplier may be linked to existing batches, reorders, or claims. Deactivate it instead."
-                                }
-                            }
-                        }
-                    ) {
-                        Text("Delete")
-                    }
-                },
-                dismissButton = {
-                    OutlinedButton(onClick = { deleteDialog = false }) {
-                        Text("Cancel")
-                    }
+    if (deleteDialog && isAdmin && selected != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!uiState.isDeleting) {
+                    deleteDialog = false
+                    viewModel.clearDeleteError()
                 }
-            )
-        }
-
-        // Toggle Status Confirmation Dialog
-        if (toggleDialog && selected != null) {
-            val targetStatus = !selected.isActive
-            val actionName = if (targetStatus) "activate" else "deactivate"
-            var isToggling by remember { mutableStateOf(false) }
-            var toggleError by remember { mutableStateOf("") }
-
-            AlertDialog(
-                onDismissRequest = { if (!isToggling) toggleDialog = false },
-                title = { Text(if (targetStatus) "Activate Supplier" else "Deactivate Supplier") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Are you sure you want to $actionName \"${selected.name}\"?")
-                        if (toggleError.isNotEmpty()) {
-                            Text(
-                                text = toggleError,
-                                color = Red,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        enabled = !isToggling,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (targetStatus) Color(0xFF059669) else Color(0xFFF59E0B)
-                        ),
-                        onClick = {
-                            isToggling = true
-                            toggleError = ""
-                            scope.launch {
-                                try {
-                                    setSupplierActiveData(selected.id, targetStatus)
-                                    val index = suppliers.indexOfFirst { it.id == selected.id }
-                                    if (index >= 0) {
-                                        suppliers[index] = selected.copy(isActive = targetStatus)
-                                    }
-                                    toggleDialog = false
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    android.util.Log.e("SupplierToggle", "Error", e)
-                                    toggleError = e.localizedMessage ?: "Failed to update status."
-                                } finally {
-                                    isToggling = false
-                                }
-                            }
-                        }
-                    ) {
-                        Text(if (isToggling) "Updating..." else "Confirm")
-                    }
-                },
-                dismissButton = {
-                    OutlinedButton(
-                        enabled = !isToggling,
-                        onClick = { toggleDialog = false }
-                    ) {
-                        Text("Cancel")
-                    }
-                }
-            )
-        }
-
-        noticeDialog?.let { (title, message) ->
-            AlertDialog(
-                onDismissRequest = { noticeDialog = null },
-                containerColor = White,
-                title = {
+            },
+            containerColor = White,
+            title = { Text("Delete Supplier", color = Ink) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = title,
-                        color = Ink
-                    )
-                },
-                text = {
-                    Text(
-                        text = message,
+                        text = "Are you sure you want to permanently delete \"${selected.name}\"? Any linked supplier portal account will also be removed.",
                         color = Muted
                     )
-                },
-                confirmButton = {
-                    Button(
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Blue,
-                            contentColor = White
-                        ),
-                        onClick = { noticeDialog = null }
-                    ) {
-                        Text("OK")
+                    if (!uiState.deleteError.isNullOrBlank()) {
+                        Text(
+                            text = uiState.deleteError.orEmpty(),
+                            color = Red,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
-            )
-        }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !uiState.isDeleting,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Red,
+                        contentColor = White
+                    ),
+                    onClick = { viewModel.deleteSupplier(selected.id) }
+                ) {
+                    if (uiState.isDeleting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Deleting…")
+                    } else {
+                        Text("Delete")
+                    }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    enabled = !uiState.isDeleting,
+                    onClick = {
+                        deleteDialog = false
+                        viewModel.clearDeleteError()
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (toggleDialog && isAdmin && selected != null) {
+        val targetStatus = !selected.isActive
+        AlertDialog(
+            onDismissRequest = {
+                if (!uiState.isToggling) {
+                    toggleDialog = false
+                    viewModel.clearToggleError()
+                }
+            },
+            containerColor = White,
+            title = {
+                Text(
+                    text = if (targetStatus) "Activate Supplier" else "Deactivate Supplier",
+                    color = Ink
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (targetStatus) {
+                            "Are you sure you want to activate \"${selected.name}\"? Their supplier portal account will also be re-enabled."
+                        } else {
+                            "Are you sure you want to deactivate \"${selected.name}\"? Their supplier portal account will also be suspended."
+                        },
+                        color = Muted
+                    )
+                    if (!uiState.toggleError.isNullOrBlank()) {
+                        Text(
+                            text = uiState.toggleError.orEmpty(),
+                            color = Red,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !uiState.isToggling,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (targetStatus) Green else Color(0xFFF59E0B),
+                        contentColor = White
+                    ),
+                    onClick = { viewModel.setSupplierActive(selected.id, targetStatus) }
+                ) {
+                    if (uiState.isToggling) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Updating…")
+                    } else {
+                        Text("Confirm")
+                    }
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    enabled = !uiState.isToggling,
+                    onClick = {
+                        toggleDialog = false
+                        viewModel.clearToggleError()
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (noticeTitle != null && noticeMessage != null) {
+        AlertDialog(
+            onDismissRequest = {
+                noticeTitle = null
+                noticeMessage = null
+            },
+            containerColor = White,
+            title = {
+                Text(
+                    text = noticeTitle.orEmpty(),
+                    color = Ink
+                )
+            },
+            text = {
+                Text(
+                    text = noticeMessage.orEmpty(),
+                    color = Muted
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Blue,
+                        contentColor = White
+                    ),
+                    onClick = {
+                        noticeTitle = null
+                        noticeMessage = null
+                    }
+                ) {
+                    Text("OK")
+                }
+            }
+        )
     }
 }

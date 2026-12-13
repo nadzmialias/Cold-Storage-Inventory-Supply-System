@@ -1,16 +1,20 @@
-
 package com.csiss.inventory.ui.profile
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csiss.inventory.data.CsissUser
@@ -24,28 +28,30 @@ private val AlertRed = Color(0xFFC81E32)
 @Composable
 fun ProfileScreen(
     user: CsissUser,
+    userEmail: String? = null,
     onLogout: () -> Unit
 ) {
-    var showLogoutDialog by remember {
-        mutableStateOf(false)
+    var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
+
+    val roleLabel = when (user.role) {
+        "ADMIN" -> "Administrator"
+        "SUPPLIER" -> "Supplier"
+        else -> "Staff"
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-
-        // Page header
-        Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = "ACCOUNT",
                 color = TextMuted,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.sp
             )
@@ -58,32 +64,23 @@ fun ProfileScreen(
             )
         }
 
-        // User information card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = Color.White
-            )
+            colors = CardDefaults.cardColors(containerColor = Color.White)
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-
-                    // Avatar using the user's first initial
                     Box(
                         modifier = Modifier
                             .size(64.dp)
-                            .background(
-                                Color(0xFFE7EFF9),
-                                CircleShape
-                            ),
+                            .background(Color(0xFFE7EFF9), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -99,56 +96,43 @@ fun ProfileScreen(
                     }
 
                     Column(
-                        verticalArrangement =
-                            Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = user.fullName,
                             color = TextDark,
                             fontSize = 20.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
 
                         Text(
-                            text = when (user.role) {
-                                "ADMIN" -> "Administrator"
-                                "SUPPLIER" -> "Supplier"
-                                else -> "Staff"
-                            },
+                            text = roleLabel,
                             color = TextMuted,
-                            fontSize = 14.sp
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                HorizontalDivider(
-                    color = Color(0xFFE8EDF3)
-                )
+                HorizontalDivider(color = Color(0xFFE8EDF3))
 
-                ProfileInfoRow(
-                    label = "Display Name",
-                    value = user.fullName
-                )
-
-                ProfileInfoRow(
-                    label = "Username",
-                    value = user.username
-                )
-
-                ProfileInfoRow(
-                    label = "Account Role",
-                    value = user.role
-                )
+                ProfileInfoRow(label = "Display Name", value = user.fullName)
+                ProfileInfoRow(label = "Username", value = user.username)
+                if (!userEmail.isNullOrBlank()) {
+                    ProfileInfoRow(label = "Email", value = userEmail)
+                }
+                ProfileInfoRow(label = "Account Role", value = roleLabel)
             }
         }
 
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        // Logout action
         Button(
-            onClick = {
-                showLogoutDialog = true
-            },
+            onClick = { showLogoutDialog = true },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp),
@@ -165,20 +149,11 @@ fun ProfileScreen(
         }
     }
 
-    // Logout confirmation dialog
     if (showLogoutDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showLogoutDialog = false
-            },
-            title = {
-                Text("Log out of CSISS?")
-            },
-            text = {
-                Text(
-                    "You will return to the login screen."
-                )
-            },
+            onDismissRequest = { showLogoutDialog = false },
+            title = { Text("Log out of CSISS?") },
+            text = { Text("You will return to the login screen.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -186,18 +161,11 @@ fun ProfileScreen(
                         onLogout()
                     }
                 ) {
-                    Text(
-                        text = "Log out",
-                        color = AlertRed
-                    )
+                    Text(text = "Log out", color = AlertRed)
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showLogoutDialog = false
-                    }
-                ) {
+                TextButton(onClick = { showLogoutDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -212,7 +180,7 @@ private fun ProfileInfoRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -225,7 +193,11 @@ private fun ProfileInfoRow(
             text = value,
             color = TextDark,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
     }
 }

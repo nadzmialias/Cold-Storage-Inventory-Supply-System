@@ -3,7 +3,6 @@ package com.csiss.inventory.ui.user
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -55,6 +55,13 @@ private val CardShape = RoundedCornerShape(18.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
 private val BadgeShape = RoundedCornerShape(50.dp)
 private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+private val USERNAME_REGEX = Regex("^[A-Za-z0-9._-]{3,40}$")
+
+private fun formatUserRole(role: String): String = when (role) {
+    "ADMIN" -> "Administrator"
+    "SUPPLIER" -> "Supplier"
+    else -> "Staff"
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,7 +74,7 @@ fun UserManagementScreen(
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("All") }
-    var confirmStatus by remember { mutableStateOf(false) }
+    var confirmStatus by rememberSaveable { mutableStateOf(false) }
 
     val selected = uiState.users.firstOrNull { it.id == selectedId }
     val pullToRefreshState = rememberPullToRefreshState()
@@ -84,10 +91,27 @@ fun UserManagementScreen(
 
     BackHandler(enabled = page != "list", onBack = back)
 
-    // Guard against stale selection after reload or process restoration
+    // Consume one-shot ViewModel events safely across screen rotations
+    LaunchedEffect(uiState.event) {
+        when (val event = uiState.event) {
+            is UserManagementEvent.UserSaved -> {
+                page = if (event.isEdit) "details" else "list"
+                viewModel.consumeEvent()
+            }
+            UserManagementEvent.StatusChanged -> {
+                confirmStatus = false
+                viewModel.consumeEvent()
+            }
+            null -> Unit
+        }
+    }
+
+    // Guard against stale selection or editing a SUPPLIER account here
     LaunchedEffect(page, selected, uiState.hasLoadedOnce) {
         if (uiState.hasLoadedOnce && (page == "details" || page == "edit") && selected == null) {
             page = "list"
+        } else if (page == "edit" && selected?.role == "SUPPLIER") {
+            page = "details"
         }
     }
 
@@ -260,23 +284,19 @@ fun UserManagementScreen(
                     saving = uiState.isSaving,
                     onBack = back,
                     onSave = { draft ->
-                        viewModel.saveUser(editingId = null, draft = draft) {
-                            page = "list"
-                        }
+                        viewModel.saveUser(editingId = null, draft = draft)
                     }
                 )
             }
 
             "edit" -> {
-                if (selected != null) {
+                if (selected != null && selected.role != "SUPPLIER") {
                     UserForm(
                         editing = selected,
                         saving = uiState.isSaving,
                         onBack = back,
                         onSave = { draft ->
-                            viewModel.saveUser(editingId = selected.id, draft = draft) {
-                                page = "details"
-                            }
+                            viewModel.saveUser(editingId = selected.id, draft = draft)
                         }
                     )
                 }
@@ -377,9 +397,7 @@ fun UserManagementScreen(
                         contentColor = Color.White
                     ),
                     onClick = {
-                        viewModel.changeStatus(target.id, newStatus) {
-                            confirmStatus = false
-                        }
+                        viewModel.changeStatus(target.id, newStatus)
                     }
                 ) {
                     if (uiState.isSaving) {
@@ -434,7 +452,7 @@ private fun UserSegmentedTabs(
                     color = if (isSelected) Navy else Color.Transparent,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .selectable(
                             selected = isSelected,
                             role = Role.Tab,
@@ -523,10 +541,10 @@ private fun UserCard(
     onClick: () -> Unit
 ) {
     val active = user.status == "ACTIVE"
+    val roleLabel = formatUserRole(user.role)
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
         color = Color.White,
         shape = CardShape,
         border = BorderStroke(1.dp, CardBorder)
@@ -575,7 +593,8 @@ private fun UserCard(
                     text = "›",
                     color = IceBlue,
                     fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
 
@@ -585,7 +604,7 @@ private fun UserCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (user.role == "ADMIN") "Administrator" else "Staff",
+                    text = roleLabel,
                     color = Muted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -611,7 +630,8 @@ private fun UserDetails(
     onChangeStatus: () -> Unit
 ) {
     val active = user.status == "ACTIVE"
-    val roleLabel = if (user.role == "ADMIN") "Administrator" else "Staff"
+    val isSupplierAccount = user.role == "SUPPLIER"
+    val roleLabel = formatUserRole(user.role)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -716,20 +736,39 @@ private fun UserDetails(
         }
 
         if (!isCurrentUser) {
-            item {
-                Button(
-                    onClick = onEdit,
-                    enabled = !saving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Navy,
-                        contentColor = Color.White
-                    ),
-                    shape = FieldShape
-                ) {
-                    Text("Edit User", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            if (isSupplierAccount) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = IceBlueSoft,
+                        shape = FieldShape,
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Text(
+                            text = "Supplier profile details are managed in Supplier Management. You can still activate or deactivate login access below.",
+                            color = Navy,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                item {
+                    Button(
+                        onClick = onEdit,
+                        enabled = !saving,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Navy,
+                            contentColor = Color.White
+                        ),
+                        shape = FieldShape
+                    ) {
+                        Text("Edit User", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
@@ -818,8 +857,12 @@ private fun UserForm(
     }
 
     val isEditing = editing != null
+    val trimmedName = name.trim()
+    val trimmedUsername = username.trim()
+    val nameValid = trimmedName.length in 2..100
+    val usernameValid = USERNAME_REGEX.matches(trimmedUsername)
     val emailValid = isEditing || EMAIL_REGEX.matches(email.trim())
-    val valid = name.isNotBlank() && username.isNotBlank() && emailValid
+    val valid = nameValid && usernameValid && emailValid
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -845,6 +888,12 @@ private fun UserForm(
                 onValueChange = { name = it },
                 label = { Text("Full name *") },
                 enabled = !saving,
+                isError = name.isNotBlank() && !nameValid,
+                supportingText = if (name.isNotBlank() && !nameValid) {
+                    { Text("Full name must be 2 to 100 characters.") }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 shape = FieldShape,
@@ -858,6 +907,12 @@ private fun UserForm(
                 onValueChange = { username = it },
                 label = { Text("Username *") },
                 enabled = !saving,
+                isError = username.isNotBlank() && !usernameValid,
+                supportingText = if (username.isNotBlank() && !usernameValid) {
+                    { Text("Use 3–40 characters: letters, numbers, dots, underscores, or hyphens.") }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
                 shape = FieldShape,
@@ -973,7 +1028,7 @@ private fun ScreenHeading(
             onClick = onBack,
             enabled = backEnabled,
             contentPadding = PaddingValues(0.dp),
-            modifier = Modifier.heightIn(min = 36.dp)
+            modifier = Modifier.heightIn(min = 48.dp)
         ) {
             Text(
                 text = "‹ Back",

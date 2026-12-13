@@ -4,9 +4,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,335 +28,448 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.csiss.inventory.data.*
+import com.csiss.inventory.BuildConfig
+import com.csiss.inventory.data.ClaimHistory
+import com.csiss.inventory.data.ClaimOptions
+import com.csiss.inventory.data.ClaimReceipt
+import com.csiss.inventory.data.SupplierClaim
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
+import com.csiss.inventory.ui.components.SummaryStat
+import com.csiss.inventory.ui.components.SummaryStatsCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.math.BigDecimal
+import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-// ─────────────────────────────────────────────────────────────────────────────
-// COLOURS (match project theme)
-// ─────────────────────────────────────────────────────────────────────────────
-
-private val Navy       = Color(0xFF132945)
+private val Navy = Color(0xFF132945)
+private val Ink = Color(0xFF182B48)
+private val Muted = Color(0xFF718198)
 private val Background = Color(0xFFF1F6FB)
+private val Danger = Color(0xFFC62828)
+private val DangerBg = Color(0xFFFFF1F2)
+private val DangerBorder = Color(0xFFFDA4AF)
+private val Success = Color(0xFF059669)
+private val AmberBg = Color(0xFFFFFBEB)
+private val AmberText = Color(0xFFB45309)
+private val AmberBorder = Color(0xFFFCD34D)
 
-// ─────────────────────────────────────────────────────────────────────────────
-// VIEW-MODEL
-// ─────────────────────────────────────────────────────────────────────────────
+private val MalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+private val ClaimTimestampFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
 
-class ClaimViewModel : ViewModel() {
-    private val repo = ClaimRepository(com.csiss.inventory.data.SupabaseClientProvider.client)
+private const val MAX_EVIDENCE_IMAGE_BYTES = 5 * 1024 * 1024
+private const val MAX_EVIDENCE_IMAGE_DIM = 1024
 
-    var options   by mutableStateOf<ClaimOptions?>(null)
-    var claims    by mutableStateOf<List<SupplierClaim>>(emptyList())
-    var isLoading by mutableStateOf(false)
-    var error     by mutableStateOf<String?>(null)
-    var message   by mutableStateOf<String?>(null)
-
-    // ── derived counts ──────────────────────────────────────────────────────
-    val pendingCount:    Int get() = claims.count { it.status == "PENDING" }
-    val inProgressCount: Int get() = claims.count {
-        it.status in listOf("APPROVED", "PROCESSING", "DISPATCHED", "DELIVERED", "REFUND_ISSUED")
-    }
-    val closedCount: Int get() = claims.count {
-        it.status in listOf("CLOSED", "REJECTED", "CANCELLED")
+private object ClaimEvidenceImageCache {
+    private val cache = object : LruCache<String, Bitmap>(8 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
-    val isSupplier: Boolean get() = options?.role == "SUPPLIER"
-    val isStaff:    Boolean get() = options?.role in listOf("STAFF", "ADMIN")
-
-    fun load() = viewModelScope.launch {
-        isLoading = true; error = null
-        runCatching {
-            options = repo.options()
-            claims  = repo.claims()
-        }.onFailure { error = it.message }
-        isLoading = false
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
     }
-
-    suspend fun save(
-        claimId: Long?, productId: Long, supplierId: Long, batchId: Long?,
-        qty: Double, claimType: String, reasonCat: String, reasonDesc: String,
-        evidenceUrl: String?, priority: String
-    ) = runCatching {
-        repo.save(claimId, productId, supplierId, batchId, qty,
-            claimType, reasonCat, reasonDesc, evidenceUrl, priority)
-        message = if (claimId == null) "Claim submitted." else "Claim updated."
-        load()
-    }.onFailure { error = it.message }
-
-    suspend fun transition(
-        claimId: Long, newStatus: String,
-        note: String? = null, reference: String? = null, receiptId: Long? = null
-    ) = runCatching {
-        repo.transition(claimId, newStatus, note, reference, receiptId)
-        message = "Status updated to $newStatus."
-        load()
-    }.onFailure { error = it.message }
-
-    suspend fun history(claimId: Long): List<ClaimHistory> =
-        runCatching { repo.history(claimId) }.getOrDefault(emptyList())
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ENTRY POINT
-// ─────────────────────────────────────────────────────────────────────────────
+private val UnsafeEvidenceSchemeRegex =
+    Regex("^(javascript|data|file|content|vbscript):", RegexOption.IGNORE_CASE)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClaimScreen(
     modifier: Modifier = Modifier,
     isSupplierRole: Boolean = false,
-    onPendingCountChanged: (Int) -> Unit = {}
+    onPendingCountChanged: (Int) -> Unit = {},
+    vm: ClaimViewModel = viewModel()
 ) {
-    val vm: ClaimViewModel = viewModel()
-    LaunchedEffect(Unit) { vm.load() }
+    val isPreview = LocalInspectionMode.current
+    val uiState by vm.uiState.collectAsState()
 
-    LaunchedEffect(vm.claims) {
-        onPendingCountChanged(vm.pendingCount)
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            vm.loadIfNeeded()
+        }
     }
 
-    val scope = rememberCoroutineScope()
+    // Only notify parent badge once live data has loaded (avoids initial flicker to 0)
+    LaunchedEffect(uiState.hasLoaded, uiState.pendingCount) {
+        if (uiState.hasLoaded) {
+            onPendingCountChanged(uiState.pendingCount)
+        }
+    }
 
-    // ── sheet / dialog state ───────────────────────────────────────────────
-    var selectedClaim    by remember { mutableStateOf<SupplierClaim?>(null) }
-    var showDetail       by remember { mutableStateOf(false) }
-    var showForm         by remember { mutableStateOf(false) }
-    var editClaim        by remember { mutableStateOf<SupplierClaim?>(null) }
-    var showActionDialog by remember { mutableStateOf<String?>(null) }
-    var historyList      by remember { mutableStateOf<List<ClaimHistory>>(emptyList()) }
-    var showHistory      by remember { mutableStateOf(false) }
+    // Rotation-safe UI state using IDs rather than full objects
+    var selectedClaimId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showDetail by rememberSaveable { mutableStateOf(false) }
+    var showForm by rememberSaveable { mutableStateOf(false) }
+    var editClaimId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showActionDialog by rememberSaveable { mutableStateOf<String?>(null) }
 
-    // ── snackbar ───────────────────────────────────────────────────────────
+    val selectedClaim = remember(uiState.claims, selectedClaimId) {
+        selectedClaimId?.let { id -> uiState.claims.firstOrNull { it.id == id } }
+    }
+    val editClaim = remember(uiState.claims, editClaimId) {
+        editClaimId?.let { id -> uiState.claims.firstOrNull { it.id == id } }
+    }
+
+    // Re-load detail history & requester if detail sheet stays open across rotation
+    LaunchedEffect(showDetail, selectedClaimId) {
+        val id = selectedClaimId
+        if (showDetail && id != null && uiState.detail.claimId != id) {
+            vm.loadClaimDetail(id)
+        }
+    }
+
+    // Close detail sheet cleanly if claim disappears after refresh
+    LaunchedEffect(showDetail, selectedClaim, uiState.hasLoaded) {
+        if (showDetail && uiState.hasLoaded && selectedClaim == null) {
+            showDetail = false
+            showActionDialog = null
+            selectedClaimId = null
+            vm.clearDetail()
+        }
+    }
+
+    // Handle one-shot ViewModel events (dialogs only close on actual success!)
+    LaunchedEffect(uiState.event) {
+        when (uiState.event) {
+            is ClaimEvent.ClaimSaved -> {
+                showForm = false
+                editClaimId = null
+                vm.consumeEvent()
+            }
+            is ClaimEvent.ClaimTransitioned -> {
+                showActionDialog = null
+                showDetail = false
+                selectedClaimId = null
+                vm.clearDetail()
+                vm.consumeEvent()
+            }
+            null -> Unit
+        }
+    }
+
     val snackState = remember { SnackbarHostState() }
-    LaunchedEffect(vm.error, vm.message) {
-        vm.error?.let   { snackState.showSnackbar(it); vm.error   = null }
-        vm.message?.let { snackState.showSnackbar(it); vm.message = null }
+    LaunchedEffect(uiState.message) {
+        uiState.message?.let { msg ->
+            snackState.showSnackbar(msg)
+            vm.clearMessage()
+        }
     }
 
-    // ── filter (Pending / Active / Closed + granular statuses for Staff) ───
-    val supplierMode = isSupplierRole || vm.isSupplier
+    val supplierMode = isSupplierRole || uiState.isSupplier
     val activeStatuses = remember {
         setOf("APPROVED", "PROCESSING", "DISPATCHED", "DELIVERED", "REFUND_ISSUED")
     }
-    val closedStatuses = remember {
+    val endedStatuses = remember {
         setOf("CLOSED", "REJECTED", "CANCELLED")
     }
-    var filterStatus by remember(supplierMode) {
+
+    var filterStatus by rememberSaveable(supplierMode) {
         mutableStateOf(if (supplierMode) "PENDING" else "ALL")
     }
+
     val statuses = remember(supplierMode) {
         if (supplierMode) {
-            listOf("PENDING", "ACTIVE", "CLOSED", "ALL")
+            listOf("PENDING", "ACTIVE", "ENDED", "ALL")
         } else {
             listOf(
-                "ALL", "PENDING", "ACTIVE", "CLOSED",
+                "ALL", "PENDING", "ACTIVE", "ENDED",
                 "APPROVED", "PROCESSING", "DISPATCHED",
-                "DELIVERED", "REFUND_ISSUED", "REJECTED", "CANCELLED"
+                "DELIVERED", "REFUND_ISSUED", "CLOSED", "REJECTED", "CANCELLED"
             )
         }
     }
-    val displayClaims = when (filterStatus) {
-        "ALL"    -> vm.claims
-        "ACTIVE" -> vm.claims.filter { it.status in activeStatuses }
-        "CLOSED" -> vm.claims.filter { it.status in closedStatuses }
-        else     -> vm.claims.filter { it.status == filterStatus }
+
+    val displayClaims = remember(uiState.claims, filterStatus) {
+        when (filterStatus) {
+            "ALL" -> uiState.claims
+            "ACTIVE" -> uiState.claims.filter { it.status in activeStatuses }
+            "ENDED" -> uiState.claims.filter { it.status in endedStatuses }
+            else -> uiState.claims.filter { it.status == filterStatus }
+        }
     }
 
     val pullToRefreshState = rememberPullToRefreshState()
 
-    Scaffold(
-        containerColor = Background,
-        snackbarHost   = { SnackbarHost(snackState) },
-        floatingActionButton = {
-            if (vm.isStaff) {
-                FloatingActionButton(
-                    onClick        = { editClaim = null; showForm = true },
-                    containerColor = Navy,
-                    contentColor   = Color.White
-                ) { Text("+", fontSize = 24.sp, fontWeight = FontWeight.Medium) }
-            }
-        }
-    ) { padding ->
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Background)
+    ) {
         PullToRefreshBox(
-            isRefreshing = vm.isLoading,
-            onRefresh    = { vm.load() },
-            modifier     = modifier.padding(padding),
-            state        = pullToRefreshState,
-            indicator    = {
+            isRefreshing = uiState.isLoading,
+            onRefresh = { if (!isPreview) vm.load() },
+            modifier = Modifier.fillMaxSize(),
+            state = pullToRefreshState,
+            indicator = {
                 CsissLightRefreshIndicator(
-                    state        = pullToRefreshState,
-                    isRefreshing = vm.isLoading,
-                    modifier     = Modifier.align(Alignment.TopCenter)
+                    state = pullToRefreshState,
+                    isRefreshing = uiState.isLoading,
+                    modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
         ) {
             LazyColumn(
-                contentPadding      = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier            = Modifier.fillMaxSize()
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize()
             ) {
-                // ── header ────────────────────────────────────────────────
                 item {
-                    Text(
-                        "Supplier Claims",
-                        fontWeight = FontWeight.Bold,
-                        fontSize   = 22.sp,
-                        color      = Navy
-                    )
-                    Spacer(Modifier.height(4.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (supplierMode) "SUPPLIER PORTAL" else "QUALITY & CLAIMS",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = "Supplier Claims",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 24.sp,
+                            color = Navy
+                        )
+                    }
                 }
 
-                // ── summary stats ─────────────────────────────────────────
-                item { ClaimSummaryCard(vm) }
+                item {
+                    SummaryStatsCard(
+                        stats = listOf(
+                            SummaryStat("PENDING", uiState.pendingCount.toString()),
+                            SummaryStat("ACTIVE", uiState.inProgressCount.toString()),
+                            SummaryStat("CLOSED", uiState.closedCount.toString())
+                        ),
+                        showPlaceholders = !uiState.hasLoaded && !isPreview
+                    )
+                }
 
-                // ── filter tabs ───────────────────────────────────────────
+                if (!uiState.loadError.isNullOrBlank()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = DangerBg,
+                            border = BorderStroke(1.dp, DangerBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = uiState.loadError.orEmpty(),
+                                    color = Danger,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = { vm.load() },
+                                    enabled = !uiState.isLoading
+                                ) {
+                                    Text("Retry", color = Navy)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     PrimaryScrollableTabRow(
                         selectedTabIndex = statuses.indexOf(filterStatus).coerceAtLeast(0),
-                        containerColor   = Color.Transparent,
-                        edgePadding      = 0.dp
+                        containerColor = Color.Transparent,
+                        edgePadding = 0.dp
                     ) {
                         statuses.forEach { s ->
                             Tab(
                                 selected = filterStatus == s,
-                                onClick  = { filterStatus = s },
-                                text     = {
+                                onClick = { filterStatus = s },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                                text = {
                                     val label = when (s) {
-                                        "PENDING" -> "Pending (${vm.pendingCount})"
-                                        "ACTIVE"  -> "Active (${vm.inProgressCount})"
-                                        "CLOSED"  -> "Closed (${vm.closedCount})"
-                                        else      -> s.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
+                                        "PENDING" -> "Pending (${uiState.pendingCount})"
+                                        "ACTIVE" -> "Active (${uiState.inProgressCount})"
+                                        "ENDED" -> if (supplierMode) "Closed (${uiState.closedCount})" else "Ended (${uiState.closedCount})"
+                                        else -> formatStatusLabel(s)
                                     }
-                                    Text(label, fontSize = 12.sp)
+                                    Text(label, fontSize = 12.sp, maxLines = 1)
                                 }
                             )
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
                 }
 
-                // ── empty state ───────────────────────────────────────────
-                if (displayClaims.isEmpty() && !vm.isLoading) {
+                if (displayClaims.isEmpty() && !uiState.isLoading && uiState.hasLoaded) {
                     item {
-                        Box(
-                            Modifier.fillMaxWidth().padding(32.dp),
-                            contentAlignment = Alignment.Center
-                        ) { Text("No claims found.", color = Color.Gray) }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.White,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No claims found for this filter.",
+                                color = Muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(24.dp)
+                            )
+                        }
                     }
                 }
 
-                // ── claim cards ───────────────────────────────────────────
                 items(displayClaims, key = { it.id }) { claim ->
                     ClaimCard(
-                        claim   = claim,
-                        options = vm.options,
+                        claim = claim,
+                        options = uiState.options,
                         onClick = {
-                            selectedClaim = claim
-                            showDetail    = true
-                            scope.launch {
-                                historyList = vm.history(claim.id)
-                                showHistory = true
-                            }
+                            selectedClaimId = claim.id
+                            showDetail = true
+                            vm.loadClaimDetail(claim.id)
                         }
                     )
                 }
-                item { Spacer(Modifier.height(72.dp)) }
+
+                item { Spacer(Modifier.height(76.dp)) }
             }
         }
+
+        if (uiState.isStaffOrAdmin) {
+            FloatingActionButton(
+                onClick = {
+                    editClaimId = null
+                    vm.clearFormError()
+                    showForm = true
+                },
+                containerColor = Navy,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .semantics { contentDescription = "Create new supplier claim" }
+            ) {
+                Text("+", fontSize = 24.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
     }
 
-    // ── detail bottom sheet ───────────────────────────────────────────────
     if (showDetail && selectedClaim != null) {
         ClaimDetailSheet(
-            claim       = selectedClaim!!,
-            options     = vm.options,
-            historyList = historyList,
-            showHistory = showHistory,
-            isStaff     = vm.isStaff,
-            isSupplier  = vm.isSupplier,
-            onEdit      = { editClaim = it; showForm = true; showDetail = false },
-            onDismiss   = { showDetail = false },
-            onAction    = { action -> showActionDialog = action }
+            claim = selectedClaim,
+            options = uiState.options,
+            detailState = uiState.detail,
+            isStaffOrAdmin = uiState.isStaffOrAdmin,
+            isSupplier = uiState.isSupplier,
+            canEditOrCancel = uiState.canEditOrCancel(selectedClaim),
+            onEdit = { target ->
+                editClaimId = target.id
+                vm.clearFormError()
+                showDetail = false
+                showForm = true
+            },
+            onDismiss = {
+                showDetail = false
+                vm.clearDetail()
+            },
+            onAction = { action ->
+                vm.clearActionError()
+                showActionDialog = action
+            }
         )
     }
 
-    // ── create / edit form ────────────────────────────────────────────────
-    if (showForm) {
+    if (showForm && uiState.isStaffOrAdmin) {
         ClaimFormDialog(
-            existing  = editClaim,
-            options   = vm.options,
-            onDismiss = { showForm = false },
-            onSave    = { pId, sId, bId, qty, type, cat, desc, ev, pri ->
-                scope.launch {
-                    vm.save(editClaim?.id, pId, sId, bId, qty, type, cat, desc, ev, pri)
+            existing = editClaim,
+            options = uiState.options,
+            isSubmitting = uiState.isSubmitting,
+            serverError = uiState.formError,
+            onClearServerError = { vm.clearFormError() },
+            onDismiss = {
+                if (!uiState.isSubmitting) {
                     showForm = false
+                    editClaimId = null
+                    vm.clearFormError()
                 }
+            },
+            onSave = { pId, sId, bId, qty, type, cat, desc, ev, pri ->
+                vm.save(
+                    claimId = editClaim?.id,
+                    productId = pId,
+                    supplierId = sId,
+                    batchId = bId,
+                    qty = qty,
+                    claimType = type,
+                    reasonCat = cat,
+                    reasonDesc = desc,
+                    evidenceUrl = ev,
+                    priority = pri
+                )
             }
         )
     }
 
-    // ── action dialogs ────────────────────────────────────────────────────
-    showActionDialog?.let { action ->
-        ClaimActionDialog(
-            action    = action,
-            claim     = selectedClaim,
-            onDismiss = { showActionDialog = null },
-            onConfirm = { status, note, ref, receiptId ->
-                scope.launch {
-                    vm.transition(selectedClaim!!.id, status, note, ref, receiptId)
-                    showActionDialog = null
-                    showDetail       = false
-                }
+    val activeAction = showActionDialog
+    if (activeAction != null && selectedClaim != null) {
+        val productUnit = uiState.options?.products
+            ?.firstOrNull { it.id == selectedClaim.productId }
+            ?.unit
+            .orEmpty()
+        val matchingReceipts = remember(uiState.options?.receipts, selectedClaim) {
+            uiState.options?.receipts.orEmpty().filter { r ->
+                r.productId == selectedClaim.productId &&
+                    r.supplierId == selectedClaim.supplierId &&
+                    r.quantity >= selectedClaim.affectedQuantity
             }
-        )
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// SUMMARY CARD
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-private fun ClaimSummaryCard(vm: ClaimViewModel) {
-    Card(
-        shape    = RoundedCornerShape(12.dp),
-        colors   = CardDefaults.cardColors(containerColor = Navy),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            StatItem("Pending", vm.pendingCount.toString(),    Color(0xFFFFC107))
-            StatItem("Active",  vm.inProgressCount.toString(), Color(0xFF4FC3F7))
-            StatItem("Closed",  vm.closedCount.toString(),     Color(0xFF81C784))
         }
+        ClaimActionDialog(
+            action = activeAction,
+            claim = selectedClaim,
+            matchingReceipts = matchingReceipts,
+            unit = productUnit,
+            isSubmitting = uiState.isSubmitting,
+            serverError = uiState.actionError,
+            onClearServerError = { vm.clearActionError() },
+            onDismiss = {
+                if (!uiState.isSubmitting) {
+                    showActionDialog = null
+                    vm.clearActionError()
+                }
+            },
+            onConfirm = { status, note, ref, receiptId ->
+                vm.transition(
+                    claimId = selectedClaim.id,
+                    newStatus = status,
+                    note = note,
+                    reference = ref,
+                    receiptId = receiptId
+                )
+            }
+        )
     }
 }
-
-@Composable
-private fun StatItem(label: String, value: String, color: Color) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = color)
-        Text(label, fontSize = 12.sp, color = Color.White.copy(alpha = 0.8f))
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// CLAIM CARD (list item)
-// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun ClaimCard(
@@ -362,71 +477,100 @@ private fun ClaimCard(
     options: ClaimOptions?,
     onClick: () -> Unit
 ) {
-    val productName  = options?.products?.find  { it.id == claim.productId  }?.name ?: "Product #${claim.productId}"
-    val supplierName = options?.suppliers?.find { it.id == claim.supplierId }?.name ?: "Supplier #${claim.supplierId}"
+    val product = options?.products?.firstOrNull { it.id == claim.productId }
+    val productName = product?.name ?: "Product #${claim.productId}"
+    val productUnit = product?.unit.orEmpty()
+    val supplierName = options?.suppliers?.firstOrNull { it.id == claim.supplierId }?.name
+        ?: "Supplier #${claim.supplierId}"
 
     Card(
-        shape     = RoundedCornerShape(10.dp),
-        colors    = CardDefaults.cardColors(containerColor = Color.White),
-        modifier  = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        elevation = CardDefaults.cardElevation(2.dp)
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    claim.claimCode ?: "CLM-PENDING",
+                    text = claim.claimCode ?: "CLM-#${claim.id}",
                     fontWeight = FontWeight.Bold,
-                    color      = Navy,
-                    modifier   = Modifier.weight(1f)
+                    color = Navy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(Modifier.width(8.dp))
                 StatusBadge(claim.status)
             }
             Spacer(Modifier.height(4.dp))
-            Text(productName,  fontSize = 13.sp, color = Color.DarkGray)
-            Text(supplierName, fontSize = 12.sp, color = Color.Gray)
             Text(
-                claim.reasonDescription,
-                fontSize = 12.sp,
-                color    = Color.Gray,
+                text = productName,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = supplierName,
+                fontSize = 12.sp,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = claim.reasonDescription,
+                fontSize = 12.sp,
+                color = Muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 TypeChip(claim.claimType)
                 PriorityChip(claim.priority)
                 Text(
-                    "Qty: ${claim.affectedQuantity.toInt()}",
+                    text = "Qty: ${formatClaimQuantity(claim.affectedQuantity, productUnit)}",
                     fontSize = 11.sp,
-                    color    = Color.Gray,
-                    modifier = Modifier.align(Alignment.CenterVertically)
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// DETAIL SHEET
-// ─────────────────────────────────────────────────────────────────────────────
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClaimDetailSheet(
     claim: SupplierClaim,
     options: ClaimOptions?,
-    historyList: List<ClaimHistory>,
-    showHistory: Boolean,
-    isStaff: Boolean,
+    detailState: ClaimDetailState,
+    isStaffOrAdmin: Boolean,
     isSupplier: Boolean,
+    canEditOrCancel: Boolean,
     onEdit: (SupplierClaim) -> Unit,
     onDismiss: () -> Unit,
     onAction: (String) -> Unit
 ) {
-    val product      = options?.products?.find  { it.id == claim.productId }
-    val productName  = product?.let { "${it.name} (${it.code})" } ?: "—"
-    val supplierName = options?.suppliers?.find { it.id == claim.supplierId }?.name ?: "—"
-    val batchCode    = options?.batches?.find   { it.id == claim.batchId   }?.batchCode ?: "—"
+    val product = options?.products?.firstOrNull { it.id == claim.productId }
+    val productName = product?.let { p ->
+        if (p.code.isNotBlank()) "${p.name} (${p.code})" else p.name
+    } ?: "Product #${claim.productId}"
+    val productUnit = product?.unit.orEmpty()
+    val supplierName = options?.suppliers?.firstOrNull { it.id == claim.supplierId }?.name
+        ?: "Supplier #${claim.supplierId}"
+    val batch = options?.batches?.firstOrNull { it.id == claim.batchId }
+    val batchLabel = when {
+        batch != null -> batch.batchCode
+        claim.batchId != null -> "Batch #${claim.batchId}"
+        else -> "—"
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Color.White) {
         Column(
@@ -435,21 +579,21 @@ private fun ClaimDetailSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
-            // ── title row ─────────────────────────────────────────────────
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        claim.claimCode ?: "New Claim",
+                        text = claim.claimCode ?: "Claim #${claim.id}",
                         fontWeight = FontWeight.Bold,
-                        fontSize   = 18.sp,
-                        color      = Navy
+                        fontSize = 18.sp,
+                        color = Navy
                     )
                     Text(
-                        "${claim.claimType} · ${claim.reasonCategory}",
+                        text = "${claim.claimType} · ${claim.reasonCategory.replace('_', ' ')}",
                         fontSize = 13.sp,
-                        color    = Color.Gray
+                        color = Muted
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 StatusBadge(claim.status)
             }
 
@@ -457,15 +601,22 @@ private fun ClaimDetailSheet(
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
 
-            // ── info rows ─────────────────────────────────────────────────
-            DetailRow("Product",      productName)
-            DetailRow("Supplier",     supplierName)
-            DetailRow("Batch",        batchCode)
-            DetailRow("Affected Qty", claim.affectedQuantity.toString())
-            DetailRow("Priority",     claim.priority)
-            DetailRow("Reason",       claim.reasonDescription)
-            claim.resolutionReference?.let { DetailRow("Reference", it) }
-            claim.resolutionNotes?.let     { DetailRow("Notes", it) }
+            DetailRow("Product", productName)
+            DetailRow("Supplier", supplierName)
+            DetailRow("Batch", batchLabel)
+            DetailRow("Affected Qty", formatClaimQuantity(claim.affectedQuantity, productUnit))
+            DetailRow("Priority", claim.priority)
+            detailState.requesterName?.takeIf { it.isNotBlank() }?.let { requester ->
+                val roleSuffix = claim.createdByRole?.let { " (${formatStatusLabel(it)})" }.orEmpty()
+                DetailRow("Filed By", "$requester$roleSuffix")
+            }
+            if (claim.createdAt.isNotBlank()) {
+                DetailRow("Filed On", formatClaimTimestamp(claim.createdAt))
+            }
+            DetailRow("Reason", claim.reasonDescription)
+            claim.receiptId?.let { DetailRow("Linked Stock-In", "Movement #$it") }
+            claim.resolutionReference?.takeIf { it.isNotBlank() }?.let { DetailRow("Reference", it) }
+            claim.resolutionNotes?.takeIf { it.isNotBlank() }?.let { DetailRow("Notes", it) }
 
             claim.evidenceUrl?.takeIf { it.isNotBlank() }?.let { evidence ->
                 Spacer(Modifier.height(10.dp))
@@ -476,26 +627,56 @@ private fun ClaimDetailSheet(
             HorizontalDivider()
             Spacer(Modifier.height(12.dp))
 
-            // ── action buttons ────────────────────────────────────────────
             ActionButtons(
-                claim      = claim,
-                isStaff    = isStaff,
+                claim = claim,
+                isStaffOrAdmin = isStaffOrAdmin,
                 isSupplier = isSupplier,
-                onEdit     = { onEdit(claim) },
-                onAction   = onAction
+                canEditOrCancel = canEditOrCancel,
+                onEdit = { onEdit(claim) },
+                onAction = onAction
             )
 
-            // ── history timeline ──────────────────────────────────────────
-            if (showHistory && historyList.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    "Status History",
-                    fontWeight = FontWeight.SemiBold,
-                    color      = Navy,
-                    fontSize   = 14.sp
-                )
-                Spacer(Modifier.height(6.dp))
-                historyList.forEach { h -> HistoryItem(h) }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Status History",
+                fontWeight = FontWeight.SemiBold,
+                color = Navy,
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.height(6.dp))
+
+            when {
+                detailState.isLoading -> {
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Navy
+                        )
+                        Text("Loading history…", fontSize = 12.sp, color = Muted)
+                    }
+                }
+                !detailState.error.isNullOrBlank() -> {
+                    Text(
+                        text = detailState.error.orEmpty(),
+                        fontSize = 12.sp,
+                        color = Danger
+                    )
+                }
+                detailState.history.isEmpty() -> {
+                    Text(
+                        text = "No status history recorded yet.",
+                        fontSize = 12.sp,
+                        color = Muted
+                    )
+                }
+                else -> {
+                    detailState.history.forEach { h -> HistoryItem(h) }
+                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -503,136 +684,168 @@ private fun ClaimDetailSheet(
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ACTION BUTTONS (inside detail sheet)
-// ─────────────────────────────────────────────────────────────────────────────
-
 @Composable
 private fun ActionButtons(
     claim: SupplierClaim,
-    isStaff: Boolean,
+    isStaffOrAdmin: Boolean,
     isSupplier: Boolean,
+    canEditOrCancel: Boolean,
     onEdit: () -> Unit,
     onAction: (String) -> Unit
 ) {
     val status = claim.status
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-
-        // Staff: Edit when PENDING
-        if (isStaff && status == "PENDING") {
-            OutlinedButton(onClick = onEdit, modifier = Modifier.fillMaxWidth()) {
+        if (canEditOrCancel) {
+            OutlinedButton(
+                onClick = onEdit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+            ) {
                 Text("Edit Claim")
             }
-        }
-
-        // Staff: Cancel when PENDING
-        if (isStaff && status == "PENDING") {
             OutlinedButton(
-                onClick  = { onAction("CANCEL") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFC62828))
+                onClick = { onAction("CANCEL") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)
             ) {
                 Text("Cancel Claim")
             }
+        } else if (isStaffOrAdmin && status == "PENDING") {
+            Text(
+                text = "Only an administrator or the staff member who filed this claim can edit or cancel it.",
+                fontSize = 12.sp,
+                color = Muted
+            )
         }
 
-        // Supplier: Approve / Reject when PENDING
         if (isSupplier && status == "PENDING") {
             Button(
-                onClick  = { onAction("APPROVE") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C))
-            ) { Text("Approve Claim") }
+                onClick = { onAction("APPROVE") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Success)
+            ) {
+                Text("Approve Claim")
+            }
             OutlinedButton(
-                onClick  = { onAction("REJECT") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFC62828))
-            ) { Text("Reject Claim") }
-        }
-
-        // Supplier: Mark Processing when APPROVED
-        if (isSupplier && status == "APPROVED") {
-            Button(
-                onClick  = { onAction("PROCESSING") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.buttonColors(containerColor = Navy)
-            ) { Text("Mark as Processing") }
-        }
-
-        // Supplier: Dispatched (REPLACEMENT) or Refund Issued (REFUND) when PROCESSING
-        if (isSupplier && status == "PROCESSING") {
-            if (claim.claimType == "REPLACEMENT") {
-                Button(
-                    onClick  = { onAction("DISPATCHED") },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors   = ButtonDefaults.buttonColors(containerColor = Navy)
-                ) { Text("Mark as Dispatched") }
-            } else {
-                Button(
-                    onClick  = { onAction("REFUND_ISSUED") },
-                    modifier = Modifier.fillMaxWidth(),
-                    colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C))
-                ) { Text("Issue Refund") }
+                onClick = { onAction("REJECT") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Danger)
+            ) {
+                Text("Reject Claim")
             }
         }
 
-        // Supplier: Delivered when DISPATCHED
+        if (isSupplier && status == "APPROVED") {
+            Button(
+                onClick = { onAction("PROCESSING") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Navy)
+            ) {
+                Text("Mark as Processing")
+            }
+        }
+
+        if (isSupplier && status == "PROCESSING") {
+            if (claim.claimType == "REPLACEMENT") {
+                Button(
+                    onClick = { onAction("DISPATCHED") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Navy)
+                ) {
+                    Text("Mark as Dispatched")
+                }
+            } else {
+                Button(
+                    onClick = { onAction("REFUND_ISSUED") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Success)
+                ) {
+                    Text("Issue Refund")
+                }
+            }
+        }
+
         if (isSupplier && status == "DISPATCHED") {
             Button(
-                onClick  = { onAction("DELIVERED") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.buttonColors(containerColor = Color(0xFF388E3C))
-            ) { Text("Confirm Delivery") }
+                onClick = { onAction("DELIVERED") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Success)
+            ) {
+                Text("Confirm Delivery")
+            }
         }
 
-        // Staff: Close REPLACEMENT after stock-in
-        if (isStaff && status == "DELIVERED") {
+        if (isStaffOrAdmin && status == "DELIVERED" && claim.claimType == "REPLACEMENT") {
             Button(
-                onClick  = { onAction("CLOSE_REPLACEMENT") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.buttonColors(containerColor = Navy)
-            ) { Text("Close — Link Stock-In") }
+                onClick = { onAction("CLOSE_REPLACEMENT") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Navy)
+            ) {
+                Text("Close — Link Stock-In")
+            }
         }
 
-        // Staff: Close REFUND after credit reference
-        if (isStaff && status == "REFUND_ISSUED") {
+        if (isStaffOrAdmin && status == "REFUND_ISSUED" && claim.claimType == "REFUND") {
             Button(
-                onClick  = { onAction("CLOSE_REFUND") },
-                modifier = Modifier.fillMaxWidth(),
-                colors   = ButtonDefaults.buttonColors(containerColor = Navy)
-            ) { Text("Close — Confirm Refund") }
+                onClick = { onAction("CLOSE_REFUND") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Navy)
+            ) {
+                Text("Close — Confirm Refund")
+            }
         }
     }
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// FORM DIALOG (create / edit)
-// ─────────────────────────────────────────────────────────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClaimFormDialog(
     existing: SupplierClaim?,
-    options:  ClaimOptions?,
+    options: ClaimOptions?,
+    isSubmitting: Boolean,
+    serverError: String?,
+    onClearServerError: () -> Unit,
     onDismiss: () -> Unit,
-    onSave:   (Long, Long, Long?, Double, String, String, String, String?, String) -> Unit
+    onSave: (Long, Long, Long?, Double, String, String, String, String?, String) -> Unit
 ) {
-    var selectedProductId  by remember { mutableStateOf(existing?.productId  ?: 0L) }
-    var selectedSupplierId by remember { mutableStateOf(existing?.supplierId ?: 0L) }
-    var selectedBatchId    by remember { mutableStateOf(existing?.batchId) }
-    var quantity           by remember { mutableStateOf(existing?.affectedQuantity?.toString() ?: "") }
-    var claimType          by remember { mutableStateOf(existing?.claimType ?: "REPLACEMENT") }
-    var reasonCategory     by remember { mutableStateOf(existing?.reasonCategory ?: "") }
-    var reasonDescription  by remember { mutableStateOf(existing?.reasonDescription ?: "") }
-    var evidenceUrl        by remember { mutableStateOf(existing?.evidenceUrl ?: "") }
-    var priority           by remember { mutableStateOf(existing?.priority ?: "NORMAL") }
+    val key = existing?.id ?: -1L
+    var selectedProductId by rememberSaveable(key) { mutableStateOf(existing?.productId ?: 0L) }
+    var selectedSupplierId by rememberSaveable(key) { mutableStateOf(existing?.supplierId ?: 0L) }
+    var selectedBatchId by rememberSaveable(key) { mutableStateOf(existing?.batchId) }
+    var quantity by rememberSaveable(key) {
+        mutableStateOf(existing?.affectedQuantity?.let { formatClaimQuantity(it) } ?: "")
+    }
+    var claimType by rememberSaveable(key) { mutableStateOf(existing?.claimType ?: "REPLACEMENT") }
+    var reasonCategory by rememberSaveable(key) { mutableStateOf(existing?.reasonCategory ?: "") }
+    var reasonDescription by rememberSaveable(key) { mutableStateOf(existing?.reasonDescription ?: "") }
+    var evidenceUrl by rememberSaveable(key) { mutableStateOf(existing?.evidenceUrl ?: "") }
+    var priority by rememberSaveable(key) { mutableStateOf(existing?.priority ?: "NORMAL") }
 
-    var productExpanded  by remember { mutableStateOf(false) }
+    var productExpanded by remember { mutableStateOf(false) }
     var supplierExpanded by remember { mutableStateOf(false) }
-    var batchExpanded    by remember { mutableStateOf(false) }
+    var batchExpanded by remember { mutableStateOf(false) }
     var categoryExpanded by remember { mutableStateOf(false) }
     var priorityExpanded by remember { mutableStateOf(false) }
-    var attemptedSubmit  by remember { mutableStateOf(false) }
+    var attemptedSubmit by rememberSaveable(key) { mutableStateOf(false) }
 
     val reasonCategories = listOf(
         "DAMAGED_PACKAGING",
@@ -643,33 +856,73 @@ private fun ClaimFormDialog(
         "QUALITY_DEFECT",
         "OTHER"
     )
-    val priorities = listOf("NORMAL", "URGENT")
+    val priorities = listOf("LOW", "NORMAL", "HIGH", "URGENT")
 
-    val filteredBatches = options?.batches?.filter {
-        (selectedProductId  == 0L || it.productId  == selectedProductId) &&
-        (selectedSupplierId == 0L || it.supplierId == selectedSupplierId)
-    } ?: emptyList()
+    val selectableProducts = remember(options?.products, existing?.productId) {
+        options?.products.orEmpty().filter { it.active || it.id == existing?.productId }
+    }
+    val selectableSuppliers = remember(options?.suppliers, existing?.supplierId) {
+        options?.suppliers.orEmpty().filter { it.active || it.id == existing?.supplierId }
+    }
+    val selectedProduct = remember(selectableProducts, selectedProductId) {
+        selectableProducts.firstOrNull { it.id == selectedProductId }
+    }
+    val productUnit = selectedProduct?.unit.orEmpty()
+
+    val filteredBatches = remember(options?.batches, selectedProductId, selectedSupplierId, existing?.batchId) {
+        options?.batches.orEmpty().filter { b ->
+            val matchesProd = selectedProductId == 0L || b.productId == selectedProductId
+            val matchesSupp = selectedSupplierId == 0L || b.supplierId == null || b.supplierId == selectedSupplierId
+            val isSelectable = b.quantityRemaining > 0.0 || b.id == existing?.batchId
+            matchesProd && matchesSupp && isSelectable
+        }
+    }
+    val selectedBatch = remember(filteredBatches, selectedBatchId) {
+        filteredBatches.firstOrNull { it.id == selectedBatchId }
+    }
 
     val parsedQty = quantity.trim().replace(',', '.').toDoubleOrNull()
     val productError = if (attemptedSubmit && selectedProductId == 0L) "Please select a product." else null
     val supplierError = if (attemptedSubmit && selectedSupplierId == 0L) "Please select a supplier." else null
-    val quantityError = if (attemptedSubmit && (parsedQty == null || !parsedQty.isFinite() || parsedQty <= 0.0)) {
-        "Enter a valid quantity greater than 0."
+    val quantityError = if (attemptedSubmit) {
+        when {
+            parsedQty == null || !parsedQty.isFinite() || parsedQty <= 0.0 ->
+                "Enter a valid quantity greater than 0."
+            selectedBatch?.quantityReceived != null && parsedQty > selectedBatch.quantityReceived ->
+                "Cannot exceed batch received quantity (${formatClaimQuantity(selectedBatch.quantityReceived, productUnit)})."
+            else -> null
+        }
     } else null
     val categoryError = if (attemptedSubmit && reasonCategory.isBlank()) "Please select a reason category." else null
-    val descriptionError = if (attemptedSubmit && reasonDescription.isBlank()) {
-        "Please enter a reason description."
+    val descriptionError = if (attemptedSubmit) {
+        when {
+            reasonDescription.isBlank() -> "Please enter a reason description."
+            reasonDescription.trim().length > 2000 -> "Description must be 2000 characters or fewer."
+            else -> null
+        }
     } else null
-    val hasErrors = listOf(productError, supplierError, quantityError, categoryError, descriptionError).any { it != null }
+    val trimmedEvidence = evidenceUrl.trim()
+    val evidenceError = if (attemptedSubmit && trimmedEvidence.isNotEmpty()) {
+        when {
+            trimmedEvidence.length > 2000 -> "Evidence reference must be 2000 characters or fewer."
+            UnsafeEvidenceSchemeRegex.containsMatchIn(trimmedEvidence) ->
+                "Unsupported link scheme. Use https:// or a plain reference note."
+            else -> null
+        }
+    } else null
+
+    val hasErrors = listOf(
+        productError, supplierError, quantityError, categoryError, descriptionError, evidenceError
+    ).any { it != null }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor   = Color.White,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        containerColor = Color.White,
         title = {
             Text(
-                if (existing == null) "New Supplier Claim" else "Edit Claim",
+                text = if (existing == null) "New Supplier Claim" else "Edit Claim",
                 fontWeight = FontWeight.Bold,
-                color      = Navy
+                color = Navy
             )
         },
         text = {
@@ -677,32 +930,54 @@ private fun ClaimFormDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (!serverError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = DangerBg,
+                        border = BorderStroke(1.dp, DangerBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = serverError,
+                            color = Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 // Product
                 ExposedDropdownMenuBox(
-                    expanded        = productExpanded,
-                    onExpandedChange = { productExpanded = it }
+                    expanded = productExpanded,
+                    onExpandedChange = { if (!isSubmitting) productExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value          = options?.products?.find { it.id == selectedProductId }?.name ?: "Select Product",
-                        onValueChange  = {},
-                        readOnly       = true,
-                        label          = { Text("Product *") },
-                        isError        = productError != null,
+                        value = selectedProduct?.name ?: "Select Product",
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = !isSubmitting,
+                        label = { Text("Product *") },
+                        isError = productError != null,
                         supportingText = productError?.let { msg -> { Text(msg) } },
-                        trailingIcon   = { ExposedDropdownMenuDefaults.TrailingIcon(productExpanded) },
-                        modifier       = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(productExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
                     )
                     ExposedDropdownMenu(
-                        expanded        = productExpanded,
+                        expanded = productExpanded,
                         onDismissRequest = { productExpanded = false }
                     ) {
-                        options?.products?.forEach { p ->
+                        selectableProducts.forEach { p ->
                             DropdownMenuItem(
-                                text    = { Text("${p.name} (${p.code})") },
+                                text = {
+                                    Text(if (p.code.isNotBlank()) "${p.name} (${p.code})" else p.name)
+                                },
                                 onClick = {
                                     selectedProductId = p.id
-                                    selectedBatchId   = null
-                                    productExpanded   = false
+                                    selectedBatchId = null
+                                    productExpanded = false
+                                    if (serverError != null) onClearServerError()
                                 }
                             )
                         }
@@ -711,30 +986,35 @@ private fun ClaimFormDialog(
 
                 // Supplier
                 ExposedDropdownMenuBox(
-                    expanded        = supplierExpanded,
-                    onExpandedChange = { supplierExpanded = it }
+                    expanded = supplierExpanded,
+                    onExpandedChange = { if (!isSubmitting) supplierExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value          = options?.suppliers?.find { it.id == selectedSupplierId }?.name ?: "Select Supplier",
-                        onValueChange  = {},
-                        readOnly       = true,
-                        label          = { Text("Supplier *") },
-                        isError        = supplierError != null,
+                        value = selectableSuppliers.firstOrNull { it.id == selectedSupplierId }?.name
+                            ?: "Select Supplier",
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = !isSubmitting,
+                        label = { Text("Supplier *") },
+                        isError = supplierError != null,
                         supportingText = supplierError?.let { msg -> { Text(msg) } },
-                        trailingIcon   = { ExposedDropdownMenuDefaults.TrailingIcon(supplierExpanded) },
-                        modifier       = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(supplierExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
                     )
                     ExposedDropdownMenu(
-                        expanded        = supplierExpanded,
+                        expanded = supplierExpanded,
                         onDismissRequest = { supplierExpanded = false }
                     ) {
-                        options?.suppliers?.forEach { s ->
+                        selectableSuppliers.forEach { s ->
                             DropdownMenuItem(
-                                text    = { Text(s.name) },
+                                text = { Text(s.name) },
                                 onClick = {
                                     selectedSupplierId = s.id
-                                    selectedBatchId    = null
-                                    supplierExpanded   = false
+                                    selectedBatchId = null
+                                    supplierExpanded = false
+                                    if (serverError != null) onClearServerError()
                                 }
                             )
                         }
@@ -743,29 +1023,47 @@ private fun ClaimFormDialog(
 
                 // Batch (optional)
                 ExposedDropdownMenuBox(
-                    expanded        = batchExpanded,
-                    onExpandedChange = { batchExpanded = it }
+                    expanded = batchExpanded,
+                    onExpandedChange = { if (!isSubmitting) batchExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value         = filteredBatches.find { it.id == selectedBatchId }?.batchCode ?: "None (optional)",
+                        value = selectedBatch?.batchCode ?: "None (optional)",
                         onValueChange = {},
-                        readOnly      = true,
-                        label         = { Text("Batch / Lot") },
-                        trailingIcon  = { ExposedDropdownMenuDefaults.TrailingIcon(batchExpanded) },
-                        modifier      = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        readOnly = true,
+                        enabled = !isSubmitting,
+                        label = { Text("Batch / Lot") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(batchExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
                     )
                     ExposedDropdownMenu(
-                        expanded        = batchExpanded,
+                        expanded = batchExpanded,
                         onDismissRequest = { batchExpanded = false }
                     ) {
                         DropdownMenuItem(
-                            text    = { Text("None") },
-                            onClick = { selectedBatchId = null; batchExpanded = false }
+                            text = { Text("None") },
+                            onClick = {
+                                selectedBatchId = null
+                                batchExpanded = false
+                                if (serverError != null) onClearServerError()
+                            }
                         )
                         filteredBatches.forEach { b ->
+                            val qtyInfo = if (b.quantityRemaining > 0.0) {
+                                "Rem: ${formatClaimQuantity(b.quantityRemaining, productUnit)}"
+                            } else {
+                                "Depleted" + (b.quantityReceived?.let {
+                                    " (Recv: ${formatClaimQuantity(it, productUnit)})"
+                                }.orEmpty())
+                            }
                             DropdownMenuItem(
-                                text    = { Text("${b.batchCode} · Qty: ${b.quantityRemaining.toInt()}") },
-                                onClick = { selectedBatchId = b.id; batchExpanded = false }
+                                text = { Text("${b.batchCode} · $qtyInfo") },
+                                onClick = {
+                                    selectedBatchId = b.id
+                                    batchExpanded = false
+                                    if (serverError != null) onClearServerError()
+                                }
                             )
                         }
                     }
@@ -773,50 +1071,71 @@ private fun ClaimFormDialog(
 
                 // Quantity
                 OutlinedTextField(
-                    value           = quantity,
-                    onValueChange   = { quantity = it },
-                    label           = { Text("Affected Quantity *") },
-                    isError         = quantityError != null,
-                    supportingText  = quantityError?.let { msg -> { Text(msg) } },
+                    value = quantity,
+                    onValueChange = {
+                        quantity = it
+                        if (serverError != null) onClearServerError()
+                    },
+                    enabled = !isSubmitting,
+                    label = {
+                        Text(
+                            if (productUnit.isNotBlank()) "Affected Quantity ($productUnit) *"
+                            else "Affected Quantity *"
+                        )
+                    },
+                    isError = quantityError != null,
+                    supportingText = quantityError?.let { msg -> { Text(msg) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier        = Modifier.fillMaxWidth()
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 // Claim Type toggle
-                Text("Claim Type *", fontSize = 12.sp, color = Color.Gray)
+                Text("Claim Type *", fontSize = 12.sp, color = Muted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("REPLACEMENT", "REFUND").forEach { t ->
                         FilterChip(
                             selected = claimType == t,
-                            onClick  = { claimType = t },
-                            label    = { Text(t) }
+                            enabled = !isSubmitting,
+                            onClick = {
+                                claimType = t
+                                if (serverError != null) onClearServerError()
+                            },
+                            label = { Text(formatStatusLabel(t)) }
                         )
                     }
                 }
 
                 // Reason Category
                 ExposedDropdownMenuBox(
-                    expanded        = categoryExpanded,
-                    onExpandedChange = { categoryExpanded = it }
+                    expanded = categoryExpanded,
+                    onExpandedChange = { if (!isSubmitting) categoryExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value          = if (reasonCategory.isEmpty()) "Select Category" else reasonCategory,
-                        onValueChange  = {},
-                        readOnly       = true,
-                        label          = { Text("Reason Category *") },
-                        isError        = categoryError != null,
+                        value = if (reasonCategory.isEmpty()) "Select Category" else formatStatusLabel(reasonCategory),
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = !isSubmitting,
+                        label = { Text("Reason Category *") },
+                        isError = categoryError != null,
                         supportingText = categoryError?.let { msg -> { Text(msg) } },
-                        trailingIcon   = { ExposedDropdownMenuDefaults.TrailingIcon(categoryExpanded) },
-                        modifier       = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(categoryExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
                     )
                     ExposedDropdownMenu(
-                        expanded        = categoryExpanded,
+                        expanded = categoryExpanded,
                         onDismissRequest = { categoryExpanded = false }
                     ) {
                         reasonCategories.forEach { cat ->
                             DropdownMenuItem(
-                                text    = { Text(cat.replace('_', ' ')) },
-                                onClick = { reasonCategory = cat; categoryExpanded = false }
+                                text = { Text(formatStatusLabel(cat)) },
+                                onClick = {
+                                    reasonCategory = cat
+                                    categoryExpanded = false
+                                    if (serverError != null) onClearServerError()
+                                }
                             )
                         }
                     }
@@ -824,53 +1143,71 @@ private fun ClaimFormDialog(
 
                 // Description
                 OutlinedTextField(
-                    value          = reasonDescription,
-                    onValueChange  = { reasonDescription = it },
-                    label          = { Text("Reason Description *") },
-                    isError        = descriptionError != null,
+                    value = reasonDescription,
+                    onValueChange = {
+                        reasonDescription = it
+                        if (serverError != null) onClearServerError()
+                    },
+                    enabled = !isSubmitting,
+                    label = { Text("Reason Description *") },
+                    isError = descriptionError != null,
                     supportingText = descriptionError?.let { msg -> { Text(msg) } },
-                    minLines       = 3,
-                    modifier       = Modifier.fillMaxWidth()
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 // Priority
                 ExposedDropdownMenuBox(
-                    expanded        = priorityExpanded,
-                    onExpandedChange = { priorityExpanded = it }
+                    expanded = priorityExpanded,
+                    onExpandedChange = { if (!isSubmitting) priorityExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value         = priority,
+                        value = formatStatusLabel(priority),
                         onValueChange = {},
-                        readOnly      = true,
-                        label         = { Text("Priority") },
-                        trailingIcon  = { ExposedDropdownMenuDefaults.TrailingIcon(priorityExpanded) },
-                        modifier      = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth()
+                        readOnly = true,
+                        enabled = !isSubmitting,
+                        label = { Text("Priority") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(priorityExpanded) },
+                        modifier = Modifier
+                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                            .fillMaxWidth()
                     )
                     ExposedDropdownMenu(
-                        expanded        = priorityExpanded,
+                        expanded = priorityExpanded,
                         onDismissRequest = { priorityExpanded = false }
                     ) {
                         priorities.forEach { p ->
                             DropdownMenuItem(
-                                text    = { Text(p) },
-                                onClick = { priority = p; priorityExpanded = false }
+                                text = { Text(formatStatusLabel(p)) },
+                                onClick = {
+                                    priority = p
+                                    priorityExpanded = false
+                                    if (serverError != null) onClearServerError()
+                                }
                             )
                         }
                     }
                 }
 
-                // Evidence URL (optional)
+                // Evidence URL or Reference (optional)
                 OutlinedTextField(
-                    value         = evidenceUrl,
-                    onValueChange = { evidenceUrl = it },
-                    label         = { Text("Evidence URL (optional)") },
-                    modifier      = Modifier.fillMaxWidth()
+                    value = evidenceUrl,
+                    onValueChange = {
+                        evidenceUrl = it
+                        if (serverError != null) onClearServerError()
+                    },
+                    enabled = !isSubmitting,
+                    label = { Text("Evidence URL or Reference (optional)") },
+                    isError = evidenceError != null,
+                    supportingText = evidenceError?.let { msg -> { Text(msg) } },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
 
                 if (hasErrors) {
                     Text(
-                        text     = "Please complete all required fields (*) highlighted above.",
-                        color    = MaterialTheme.colorScheme.error,
+                        text = "Please resolve the highlighted fields above.",
+                        color = Danger,
                         fontSize = 12.sp
                     )
                 }
@@ -878,54 +1215,102 @@ private fun ClaimFormDialog(
         },
         confirmButton = {
             Button(
-                colors  = ButtonDefaults.buttonColors(containerColor = Navy),
+                enabled = !isSubmitting,
+                colors = ButtonDefaults.buttonColors(containerColor = Navy),
                 onClick = {
+                    if (isSubmitting) return@Button
                     attemptedSubmit = true
                     val qty = parsedQty
+                    val exceedsBatch = selectedBatch?.quantityReceived != null &&
+                        qty != null && qty > selectedBatch.quantityReceived
+                    val badEvidence = trimmedEvidence.isNotEmpty() && (
+                        trimmedEvidence.length > 2000 ||
+                            UnsafeEvidenceSchemeRegex.containsMatchIn(trimmedEvidence)
+                        )
                     if (qty == null || !qty.isFinite() || qty <= 0.0 ||
-                        selectedProductId == 0L || selectedSupplierId == 0L ||
-                        reasonCategory.isBlank() || reasonDescription.isBlank()
+                        exceedsBatch ||
+                        selectedProductId == 0L ||
+                        selectedSupplierId == 0L ||
+                        reasonCategory.isBlank() ||
+                        reasonDescription.isBlank() ||
+                        reasonDescription.trim().length > 2000 ||
+                        badEvidence
                     ) return@Button
                     onSave(
-                        selectedProductId, selectedSupplierId, selectedBatchId,
-                        qty, claimType, reasonCategory, reasonDescription.trim(),
-                        evidenceUrl.trim().takeIf { it.isNotBlank() }, priority
+                        selectedProductId,
+                        selectedSupplierId,
+                        selectedBatchId,
+                        qty,
+                        claimType,
+                        reasonCategory,
+                        reasonDescription.trim(),
+                        trimmedEvidence.takeIf { it.isNotBlank() },
+                        priority
                     )
                 }
-            ) { Text(if (existing == null) "Submit Claim" else "Save Changes") }
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Saving…")
+                } else {
+                    Text(if (existing == null) "Submit Claim" else "Save Changes")
+                }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(
+                enabled = !isSubmitting,
+                onClick = onDismiss
+            ) {
+                Text("Cancel")
+            }
         }
     )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// ACTION DIALOGS
-// ─────────────────────────────────────────────────────────────────────────────
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClaimActionDialog(
     action: String,
-    claim:  SupplierClaim?,
+    claim: SupplierClaim,
+    matchingReceipts: List<ClaimReceipt>,
+    unit: String,
+    isSubmitting: Boolean,
+    serverError: String?,
+    onClearServerError: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (status: String, note: String?, reference: String?, receiptId: Long?) -> Unit
 ) {
-    var note             by remember { mutableStateOf("") }
-    var reference        by remember { mutableStateOf("") }
-    var attemptedConfirm by remember { mutableStateOf(false) }
+    val stateKey = "${action}_${claim.id}"
+    var note by rememberSaveable(stateKey) { mutableStateOf("") }
+    var reference by rememberSaveable(stateKey) {
+        mutableStateOf(
+            when (action) {
+                "CLOSE_REFUND" -> claim.resolutionReference.orEmpty()
+                "CLOSE_REPLACEMENT" -> matchingReceipts.firstOrNull()?.movementId?.toString().orEmpty()
+                else -> ""
+            }
+        )
+    }
+    var receiptPickerExpanded by remember { mutableStateOf(false) }
+    var attemptedConfirm by rememberSaveable(stateKey) { mutableStateOf(false) }
 
     val (title, targetStatus, needsNote, needsRef) = when (action) {
-        "APPROVE"           -> Quad("Confirm Claim Acceptance",     "APPROVED",      false, false)
-        "REJECT"            -> Quad("Reject Claim",                 "REJECTED",      true,  false)
-        "CANCEL"            -> Quad("Cancel Claim",                 "CANCELLED",     false, false)
-        "PROCESSING"        -> Quad("Mark as Processing",           "PROCESSING",    false, false)
-        "DISPATCHED"        -> Quad("Enter Courier Tracking Ref",   "DISPATCHED",    false, true)
-        "DELIVERED"         -> Quad("Confirm Delivery",             "DELIVERED",     false, false)
-        "REFUND_ISSUED"     -> Quad("Enter Refund Reference",       "REFUND_ISSUED", false, true)
-        "CLOSE_REPLACEMENT" -> Quad("Close — Link Stock-In",        "CLOSED",        false, true)
-        "CLOSE_REFUND"      -> Quad("Close — Confirm Refund",       "CLOSED",        false, true)
-        else                -> Quad(action, action,                  false, false)
+        "APPROVE" -> Quad("Confirm Claim Acceptance", "APPROVED", false, false)
+        "REJECT" -> Quad("Reject Claim", "REJECTED", true, false)
+        "CANCEL" -> Quad("Cancel Claim", "CANCELLED", false, false)
+        "PROCESSING" -> Quad("Mark as Processing", "PROCESSING", false, false)
+        "DISPATCHED" -> Quad("Enter Courier Tracking Ref", "DISPATCHED", false, true)
+        "DELIVERED" -> Quad("Confirm Delivery", "DELIVERED", false, false)
+        "REFUND_ISSUED" -> Quad("Enter Refund Reference", "REFUND_ISSUED", false, true)
+        "CLOSE_REPLACEMENT" -> Quad("Close — Link Stock-In", "CLOSED", false, true)
+        "CLOSE_REFUND" -> Quad("Close — Confirm Refund", "CLOSED", false, true)
+        else -> Quad(action, action, false, false)
     }
 
     val parsedReceiptId = reference.trim().toLongOrNull()
@@ -936,60 +1321,168 @@ private fun ClaimActionDialog(
         when {
             reference.isBlank() -> "This field is required."
             action == "CLOSE_REPLACEMENT" && (parsedReceiptId == null || parsedReceiptId <= 0L) ->
-                "Enter a valid numeric Movement ID."
+                "Enter a valid numeric Stock-In Movement ID."
             else -> null
         }
     } else null
 
+    val isDestructive = action == "REJECT" || action == "CANCEL"
+
     AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor   = Color.White,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        containerColor = Color.White,
         title = { Text(title, fontWeight = FontWeight.Bold, color = Navy) },
-        text  = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (!serverError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = DangerBg,
+                        border = BorderStroke(1.dp, DangerBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = serverError,
+                            color = Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
                 when (action) {
-                    "APPROVE"           -> Text("Confirm acceptance of this claim? Status will be updated to Approved.")
-                    "REJECT"            -> Text("Please provide a mandatory rejection reason.")
-                    "CANCEL"            -> Text("Are you sure you want to cancel this claim?")
-                    "PROCESSING"        -> Text("Mark this approved claim as Processing?")
-                    "DELIVERED"         -> Text("Confirm that the replacement delivery has been completed?")
-                    "CLOSE_REPLACEMENT" -> Text("Enter the Stock-In Movement ID from the received replacement stock.")
-                    "CLOSE_REFUND"      -> Text("Enter the credit note or bank reference for this refund.")
-                    "REFUND_ISSUED"     -> Text("Enter the credit note or bank reference number for this refund.")
-                    "DISPATCHED"        -> Text("Enter the courier tracking reference for the dispatched replacement.")
-                }
-                if (needsNote) {
-                    OutlinedTextField(
-                        value          = note,
-                        onValueChange  = { note = it },
-                        label          = { Text(if (action == "REJECT") "Rejection Reason *" else "Note") },
-                        isError        = noteError != null,
-                        supportingText = noteError?.let { msg -> { Text(msg) } },
-                        minLines       = 2,
-                        modifier       = Modifier.fillMaxWidth()
+                    "APPROVE" -> Text("Confirm acceptance of this claim? Status will update to Approved.")
+                    "REJECT" -> Text("Provide a mandatory rejection reason for the cold storage team.")
+                    "CANCEL" -> Text("Are you sure you want to cancel this pending claim?")
+                    "PROCESSING" -> Text("Mark this approved claim as Processing?")
+                    "DELIVERED" -> Text("Confirm that the replacement delivery has been completed?")
+                    "CLOSE_REPLACEMENT" -> Text(
+                        "Link the Stock-In Purchase Receipt recorded for this replacement (at least ${formatClaimQuantity(claim.affectedQuantity, unit)})."
                     )
+                    "CLOSE_REFUND" -> Text(
+                        "Verify the supplier's credit note or bank reference below before closing this refund claim."
+                    )
+                    "REFUND_ISSUED" -> Text("Enter the credit note or bank reference number for this refund.")
+                    "DISPATCHED" -> Text("Enter the courier tracking reference for the dispatched replacement.")
                 }
+
+                if (action == "CLOSE_REPLACEMENT") {
+                    if (matchingReceipts.isNotEmpty()) {
+                        val selectedReceipt = matchingReceipts.firstOrNull {
+                            it.movementId == parsedReceiptId
+                        }
+                        ExposedDropdownMenuBox(
+                            expanded = receiptPickerExpanded,
+                            onExpandedChange = { if (!isSubmitting) receiptPickerExpanded = it }
+                        ) {
+                            OutlinedTextField(
+                                value = selectedReceipt?.let { r ->
+                                    "#${r.movementId} · ${r.batchCode} (${formatClaimQuantity(r.quantity, unit)})"
+                                } ?: "Choose matching Stock-In receipt",
+                                onValueChange = {},
+                                readOnly = true,
+                                enabled = !isSubmitting,
+                                label = { Text("Matching Stock-In Receipts") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(receiptPickerExpanded) },
+                                modifier = Modifier
+                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+                                    .fillMaxWidth()
+                            )
+                            ExposedDropdownMenu(
+                                expanded = receiptPickerExpanded,
+                                onDismissRequest = { receiptPickerExpanded = false }
+                            ) {
+                                matchingReceipts.forEach { r ->
+                                    val datePart = r.createdAt.takeIf { it.isNotBlank() }
+                                        ?.let { " · ${formatClaimTimestamp(it)}" }
+                                        .orEmpty()
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                "Movement #${r.movementId} · ${r.batchCode} · ${formatClaimQuantity(r.quantity, unit)}$datePart"
+                                            )
+                                        },
+                                        onClick = {
+                                            reference = r.movementId.toString()
+                                            receiptPickerExpanded = false
+                                            if (serverError != null) onClearServerError()
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = AmberBg,
+                            border = BorderStroke(1.dp, AmberBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No matching unlinked Stock-In Purchase Receipt found yet for this product, supplier, and quantity. Record the replacement Stock-In in Stock Management first, or enter a valid Movement ID below.",
+                                color = AmberText,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (needsRef) {
                     OutlinedTextField(
-                        value          = reference,
-                        onValueChange  = { reference = it },
-                        isError        = refError != null,
+                        value = reference,
+                        onValueChange = {
+                            reference = it
+                            if (serverError != null) onClearServerError()
+                        },
+                        enabled = !isSubmitting,
+                        isError = refError != null,
                         supportingText = refError?.let { msg -> { Text(msg) } },
+                        singleLine = true,
                         keyboardOptions = if (action == "CLOSE_REPLACEMENT") {
                             KeyboardOptions(keyboardType = KeyboardType.Number)
                         } else {
                             KeyboardOptions.Default
                         },
-                        label         = {
+                        label = {
                             Text(
                                 when (action) {
-                                    "CLOSE_REPLACEMENT" -> "Movement ID *"
-                                    "DISPATCHED"        -> "Courier Tracking Reference *"
-                                    "REFUND_ISSUED"     -> "Credit Note / Bank Ref *"
-                                    else                -> "Reference *"
+                                    "CLOSE_REPLACEMENT" -> "Stock-In Movement ID *"
+                                    "DISPATCHED" -> "Courier Tracking Reference *"
+                                    "REFUND_ISSUED" -> "Credit Note / Bank Ref *"
+                                    "CLOSE_REFUND" -> "Verified Refund Reference *"
+                                    else -> "Reference *"
                                 }
                             )
                         },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (needsNote || action == "CANCEL" || action == "CLOSE_REFUND") {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = {
+                            note = it
+                            if (serverError != null) onClearServerError()
+                        },
+                        enabled = !isSubmitting,
+                        label = {
+                            Text(
+                                when (action) {
+                                    "REJECT" -> "Rejection Reason *"
+                                    "CANCEL" -> "Cancellation Note (optional)"
+                                    "CLOSE_REFUND" -> "Verification Note (optional)"
+                                    else -> "Note"
+                                }
+                            )
+                        },
+                        isError = noteError != null,
+                        supportingText = noteError?.let { msg -> { Text(msg) } },
+                        minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -997,68 +1490,124 @@ private fun ClaimActionDialog(
         },
         confirmButton = {
             Button(
-                colors  = ButtonDefaults.buttonColors(containerColor = Navy),
+                enabled = !isSubmitting,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDestructive) Danger else Navy
+                ),
                 onClick = {
+                    if (isSubmitting) return@Button
                     attemptedConfirm = true
                     if (needsNote && note.isBlank()) return@Button
-                    if (needsRef  && reference.isBlank()) return@Button
+                    if (needsRef && reference.isBlank()) return@Button
                     val receiptId = if (action == "CLOSE_REPLACEMENT") {
                         parsedReceiptId?.takeIf { it > 0L } ?: return@Button
                     } else null
-                    val ref = if (action != "CLOSE_REPLACEMENT") reference.trim().takeIf { it.isNotBlank() } else null
-                    onConfirm(targetStatus, note.trim().takeIf { it.isNotBlank() }, ref, receiptId)
+                    val ref = if (action != "CLOSE_REPLACEMENT") {
+                        reference.trim().takeIf { it.isNotBlank() }
+                    } else null
+                    onConfirm(
+                        targetStatus,
+                        note.trim().takeIf { it.isNotBlank() },
+                        ref,
+                        receiptId
+                    )
                 }
-            ) { Text("Confirm") }
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Updating…")
+                } else {
+                    Text("Confirm")
+                }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            TextButton(
+                enabled = !isSubmitting,
+                onClick = onDismiss
+            ) {
+                Text("Cancel")
+            }
+        }
     )
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// HELPER: Quad for destructuring 4-tuple
-// ─────────────────────────────────────────────────────────────────────────────
-
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
-private operator fun <A, B, C, D> Quad<A, B, C, D>.component1() = a
-private operator fun <A, B, C, D> Quad<A, B, C, D>.component2() = b
-private operator fun <A, B, C, D> Quad<A, B, C, D>.component3() = c
-private operator fun <A, B, C, D> Quad<A, B, C, D>.component4() = d
-
-// ─────────────────────────────────────────────────────────────────────────────
-// SMALL COMPOSABLES
-// ─────────────────────────────────────────────────────────────────────────────
 
 @Composable
 private fun ClaimEvidenceSection(evidenceUrl: String) {
     val context = LocalContext.current
     val trimmed = evidenceUrl.trim()
-    val isHttp = trimmed.startsWith("http://", ignoreCase = true) ||
-        trimmed.startsWith("https://", ignoreCase = true)
-
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = trimmed) {
-        value = if (!isHttp) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                try {
-                    URL(trimmed).openStream().use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-            }
-        }
+    val parsedUri = remember(trimmed) { runCatching { Uri.parse(trimmed) }.getOrNull() }
+    val scheme = parsedUri?.scheme?.lowercase(Locale.US)
+    val isSafeHttp = (scheme == "https" || scheme == "http") && !parsedUri?.host.isNullOrBlank()
+    val isTrustedSupabaseHost = remember(parsedUri) {
+        val supabaseHost = runCatching { Uri.parse(BuildConfig.SUPABASE_URL).host }.getOrNull()
+        scheme == "https" && !supabaseHost.isNullOrBlank() &&
+            parsedUri?.host.equals(supabaseHost, ignoreCase = true)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Only auto-preview trusted Supabase HTTPS images; external HTTPS links require opt-in tap (prevents SSRF)
+    var userRequestedPreview by remember(trimmed) { mutableStateOf(false) }
+    val shouldLoadImage = isTrustedSupabaseHost || (scheme == "https" && userRequestedPreview)
+
+    var loadingPreview by remember(trimmed, shouldLoadImage) { mutableStateOf(false) }
+    var previewFailed by remember(trimmed, shouldLoadImage) { mutableStateOf(false) }
+    var openError by remember(trimmed) { mutableStateOf<String?>(null) }
+
+    val bitmap by produceState<Bitmap?>(initialValue = ClaimEvidenceImageCache.get(trimmed), key1 = trimmed, key2 = shouldLoadImage) {
+        if (!shouldLoadImage) {
+            value = ClaimEvidenceImageCache.get(trimmed)
+            loadingPreview = false
+            return@produceState
+        }
+        val cached = ClaimEvidenceImageCache.get(trimmed)
+        if (cached != null) {
+            value = cached
+            loadingPreview = false
+            return@produceState
+        }
+        loadingPreview = true
+        previewFailed = false
+        val decoded = withContext(Dispatchers.IO) {
+            fetchBoundedImageBitmap(trimmed)
+        }
+        if (decoded != null) {
+            ClaimEvidenceImageCache.put(trimmed, decoded)
+            value = decoded
+        } else {
+            previewFailed = true
+            value = null
+        }
+        loadingPreview = false
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Evidence",
             fontSize = 13.sp,
-            color = Color.Gray
+            color = Muted
         )
+
+        if (loadingPreview) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = Navy
+                )
+                Text("Loading evidence preview…", fontSize = 12.sp, color = Muted)
+            }
+        }
+
         bitmap?.let { img ->
             Image(
                 bitmap = img.asImageBitmap(),
@@ -1070,20 +1619,50 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
                     .clip(RoundedCornerShape(10.dp))
             )
         }
-        if (isHttp) {
+
+        if (previewFailed) {
+            Text(
+                text = "Inline image preview unavailable. You can still open the link below.",
+                fontSize = 12.sp,
+                color = Muted
+            )
+        }
+
+        if (isSafeHttp) {
+            val hostLabel = parsedUri?.host.orEmpty()
+            if (scheme == "https" && !isTrustedSupabaseHost && bitmap == null && !loadingPreview && !previewFailed) {
+                OutlinedButton(
+                    onClick = { userRequestedPreview = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Load Image Preview ($hostLabel)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
             OutlinedButton(
                 onClick = {
-                    runCatching {
+                    val opened = runCatching {
                         context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                            Intent(Intent.ACTION_VIEW, parsedUri).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                         )
-                    }
+                    }.isSuccess
+                    openError = if (opened) null else "No browser app found to open this link."
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("Open Evidence Link")
+                Text(
+                    text = if (hostLabel.isNotBlank()) "Open Evidence Link ($hostLabel)" else "Open Evidence Link",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            openError?.let { err ->
+                Text(err, fontSize = 12.sp, color = Danger)
             }
         } else {
             Text(
@@ -1096,22 +1675,83 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
     }
 }
 
+private fun fetchBoundedImageBitmap(urlString: String): Bitmap? {
+    var conn: HttpURLConnection? = null
+    return try {
+        val url = URL(urlString)
+        if (!url.protocol.equals("https", ignoreCase = true)) return null
+        conn = (url.openConnection() as? HttpURLConnection) ?: return null
+        conn.connectTimeout = 8_000
+        conn.readTimeout = 10_000
+        conn.instanceFollowRedirects = false
+        conn.requestMethod = "GET"
+        conn.connect()
+
+        if (conn.responseCode !in 200..299) return null
+        val contentType = conn.contentType.orEmpty().lowercase(Locale.US)
+        if (contentType.isNotBlank() && !contentType.startsWith("image/")) return null
+
+        val contentLength = conn.contentLengthLong
+        if (contentLength > MAX_EVIDENCE_IMAGE_BYTES) return null
+
+        val bytes = conn.inputStream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_EVIDENCE_IMAGE_BYTES) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (
+            (bounds.outWidth / sample) > MAX_EVIDENCE_IMAGE_DIM ||
+            (bounds.outHeight / sample) > MAX_EVIDENCE_IMAGE_DIM
+        ) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Exception) {
+        null
+    } finally {
+        conn?.disconnect()
+    }
+}
+
 @Composable
 private fun DetailRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
         Text(
-            "$label:",
-            modifier  = Modifier.width(130.dp),
-            fontSize  = 13.sp,
-            color     = Color.Gray
+            text = "$label:",
+            modifier = Modifier.width(124.dp),
+            fontSize = 13.sp,
+            color = Muted
         )
         Text(
-            value,
-            fontSize   = 13.sp,
+            text = value,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
-            modifier   = Modifier.weight(1f),
-            maxLines   = 4,
-            overflow   = TextOverflow.Ellipsis
+            color = Ink,
+            modifier = Modifier.weight(1f),
+            maxLines = 6,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -1119,37 +1759,38 @@ private fun DetailRow(label: String, value: String) {
 @Composable
 private fun StatusBadge(status: String) {
     val (bg, fg) = when (status) {
-        "PENDING"       -> Color(0xFFFFF8E1) to Color(0xFFE65100)
-        "APPROVED"      -> Color(0xFFE8F5E9) to Color(0xFF388E3C)
-        "PROCESSING"    -> Color(0xFFE3F2FD) to Color(0xFF1565C0)
-        "DISPATCHED"    -> Color(0xFFEDE7F6) to Color(0xFF4527A0)
-        "DELIVERED"     -> Color(0xFFE0F7FA) to Color(0xFF00695C)
+        "PENDING" -> Color(0xFFFFF8E1) to Color(0xFFE65100)
+        "APPROVED" -> Color(0xFFE8F5E9) to Color(0xFF2E7D32)
+        "PROCESSING" -> Color(0xFFE3F2FD) to Color(0xFF1565C0)
+        "DISPATCHED" -> Color(0xFFEDE7F6) to Color(0xFF4527A0)
+        "DELIVERED" -> Color(0xFFE0F7FA) to Color(0xFF00695C)
         "REFUND_ISSUED" -> Color(0xFFF3E5F5) to Color(0xFF6A1B9A)
-        "CLOSED"        -> Color(0xFFF5F5F5) to Color(0xFF616161)
-        "REJECTED"      -> Color(0xFFFFEBEE) to Color(0xFFC62828)
-        "CANCELLED"     -> Color(0xFFFFEBEE) to Color(0xFFB71C1C)
-        else            -> Color(0xFFF5F5F5) to Color(0xFF616161)
+        "CLOSED" -> Color(0xFFF5F5F5) to Color(0xFF4B5563)
+        "REJECTED" -> Color(0xFFFFEBEE) to Color(0xFFC62828)
+        "CANCELLED" -> Color(0xFFFFEBEE) to Color(0xFFB71C1C)
+        else -> Color(0xFFF5F5F5) to Color(0xFF4B5563)
     }
     Surface(shape = RoundedCornerShape(50), color = bg) {
         Text(
-            status.replace('_', ' '),
-            color      = fg,
-            fontSize   = 10.sp,
+            text = status.replace('_', ' '),
+            color = fg,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier   = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }
 
 @Composable
 private fun TypeChip(type: String) {
-    val color = if (type == "REPLACEMENT") Color(0xFF1565C0) else Color(0xFF388E3C)
+    val color = if (type == "REPLACEMENT") Color(0xFF1565C0) else Success
     Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.1f)) {
         Text(
-            type,
-            color    = color,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            text = type,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }
@@ -1158,16 +1799,17 @@ private fun TypeChip(type: String) {
 private fun PriorityChip(priority: String) {
     val color = when (priority) {
         "URGENT" -> Color(0xFFC62828)
-        "HIGH"   -> Color(0xFFE65100)
-        "LOW"    -> Color(0xFF616161)
-        else     -> Color(0xFF1565C0)
+        "HIGH" -> Color(0xFFE65100)
+        "LOW" -> Color(0xFF4B5563)
+        else -> Color(0xFF1565C0)
     }
     Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.1f)) {
         Text(
-            priority,
-            color    = color,
-            fontSize = 10.sp,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            text = priority,
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }
@@ -1175,25 +1817,61 @@ private fun PriorityChip(priority: String) {
 @Composable
 private fun HistoryItem(h: ClaimHistory) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.Top
     ) {
         Box(
             Modifier
+                .padding(top = 5.dp)
                 .size(8.dp)
                 .clip(CircleShape)
                 .background(Navy)
-                .align(Alignment.CenterVertically)
         )
         Spacer(Modifier.width(10.dp))
-        Column {
-            Text(h.status, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Navy)
-            h.note?.let { Text(it, fontSize = 12.sp, color = Color.DarkGray) }
+        Column(Modifier.weight(1f)) {
             Text(
-                "${h.changedByRole ?: ""} · ${h.changedAt.take(16).replace('T', ' ')}",
-                fontSize = 11.sp,
-                color    = Color.Gray
+                text = formatStatusLabel(h.status),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = Navy
             )
+            h.note?.takeIf { it.isNotBlank() }?.let { note ->
+                Text(note, fontSize = 12.sp, color = Ink)
+            }
+            val rolePart = h.changedByRole?.takeIf { it.isNotBlank() }?.let { formatStatusLabel(it) }.orEmpty()
+            val timePart = formatClaimTimestamp(h.changedAt)
+            val meta = listOf(rolePart, timePart).filter { it.isNotBlank() }.joinToString(" · ")
+            if (meta.isNotBlank()) {
+                Text(meta, fontSize = 11.sp, color = Muted)
+            }
         }
+    }
+}
+
+private fun formatClaimQuantity(qty: Double, unit: String = ""): String {
+    val formatted = runCatching {
+        BigDecimal.valueOf(qty).stripTrailingZeros().toPlainString()
+    }.getOrElse { qty.toString() }
+    return if (unit.isNotBlank()) "$formatted $unit" else formatted
+}
+
+private fun formatStatusLabel(raw: String): String =
+    raw.split('_')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { part ->
+            part.lowercase(Locale.ENGLISH).replaceFirstChar { it.uppercase(Locale.ENGLISH) }
+        }
+
+private fun formatClaimTimestamp(raw: String): String {
+    if (raw.isBlank()) return ""
+    val instant = runCatching { OffsetDateTime.parse(raw).toInstant() }
+        .recoverCatching { Instant.parse(raw) }
+        .getOrNull()
+    return if (instant != null) {
+        ClaimTimestampFormatter.format(instant.atZone(MalaysiaZone))
+    } else {
+        raw.take(16).replace('T', ' ')
     }
 }
