@@ -475,7 +475,7 @@ class MainActivity : ComponentActivity() {
                                         allowed = !isSupplier,
                                         onDenied = { navigateTopLevel(defaultRoute) }
                                     ) {
-                                        StockScreen(currentUserId = currentUser.userId)
+                                        StockScreen()
                                     }
                                 }
                                 composable(Screen.Temperature.route) {
@@ -543,10 +543,7 @@ class MainActivity : ComponentActivity() {
                                     if (isSupplier) {
                                         SupplierReorderScreen()
                                     } else {
-                                        ReorderScreen(
-                                            modifier = TODO(),
-                                            supplierReorderActions = TODO()
-                                        )
+                                        ReorderScreen()
                                     }
                                 }
                                 composable(Screen.Claims.route) {
