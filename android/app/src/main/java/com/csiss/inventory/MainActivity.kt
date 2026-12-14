@@ -43,7 +43,7 @@ import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.data.SystemAlertRow
 import com.csiss.inventory.ui.auth.CsissAuthGate
-import com.csiss.inventory.ui.components.BootstrapExclamationSquare
+import com.csiss.inventory.ui.components.SupplierClaimIcon
 import com.csiss.inventory.ui.components.FluentuiSystemIconsAlert
 import com.csiss.inventory.ui.components.FluentuiSystemIconsBox
 import com.csiss.inventory.ui.components.FluentuiSystemIconsClipboardBulletListRtl
@@ -376,7 +376,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 ) {
                                                     Icon(
-                                                        imageVector = BootstrapExclamationSquare,
+                                                        imageVector = SupplierClaimIcon,
                                                         contentDescription = null
                                                     )
                                                 }
@@ -841,7 +841,7 @@ private fun CompactManagementDrawer(
 
                     DrawerMenuItem(
                         label = "Supplier Claims",
-                        icon = BootstrapExclamationSquare,
+                        icon = SupplierClaimIcon,
                         selected = claimsSelected,
                         onClick = onClaimsClick
                     )
@@ -871,7 +871,7 @@ private fun CompactManagementDrawer(
 
                     DrawerMenuItem(
                         label = "Supplier Claims",
-                        icon = BootstrapExclamationSquare,
+                        icon = SupplierClaimIcon,
                         selected = claimsSelected,
                         onClick = onClaimsClick
                     )

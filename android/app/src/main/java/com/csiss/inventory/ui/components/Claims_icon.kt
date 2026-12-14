@@ -1,81 +1,91 @@
-/*
-The MIT License (MIT)
-
-Copyright (c) 2019-2024 The Bootstrap Authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-*/
 package com.csiss.inventory.ui.components
+
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
-val BootstrapExclamationSquare: ImageVector
+val SupplierClaimIcon: ImageVector
     get() {
-        if (_BootstrapExclamationSquare != null) return _BootstrapExclamationSquare!!
-        
-        _BootstrapExclamationSquare = ImageVector.Builder(
-            name = "exclamation-square",
+        if (_SupplierClaimIcon != null) return _SupplierClaimIcon!!
+
+        _SupplierClaimIcon = ImageVector.Builder(
+            name = "supplier-claim",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
-            viewportWidth = 16f,
-            viewportHeight = 16f
+            viewportWidth = 32f,
+            viewportHeight = 32f
         ).apply {
+            // Top-left background document
             path(
-                fill = SolidColor(Color.Black)
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(14f, 1f)
-                arcToRelative(1f, 1f, 0f, false, true, 1f, 1f)
-                verticalLineToRelative(12f)
-                arcToRelative(1f, 1f, 0f, false, true, -1f, 1f)
+                moveTo(3f, 25f)
                 horizontalLineTo(2f)
                 arcToRelative(1f, 1f, 0f, false, true, -1f, -1f)
                 verticalLineTo(2f)
                 arcToRelative(1f, 1f, 0f, false, true, 1f, -1f)
-                close()
-                moveTo(2f, 0f)
-                arcToRelative(2f, 2f, 0f, false, false, -2f, 2f)
-                verticalLineToRelative(12f)
-                arcToRelative(2f, 2f, 0f, false, false, 2f, 2f)
-                horizontalLineToRelative(12f)
-                arcToRelative(2f, 2f, 0f, false, false, 2f, -2f)
-                verticalLineTo(2f)
-                arcToRelative(2f, 2f, 0f, false, false, -2f, -2f)
+                horizontalLineTo(20f)
+                arcToRelative(1f, 1f, 0f, false, true, 1f, 1f)
+                verticalLineTo(7f)
+            }
+            // Right background document
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(24f, 3f)
+                horizontalLineTo(30f)
+                arcToRelative(1f, 1f, 0f, false, true, 1f, 1f)
+                verticalLineTo(26f)
+                arcToRelative(1f, 1f, 0f, false, true, -1f, 1f)
+                horizontalLineTo(26f)
+            }
+            // Front document frame
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(7f, 7f)
+                horizontalLineTo(25f)
+                arcToRelative(1f, 1f, 0f, false, true, 1f, 1f)
+                verticalLineTo(30f)
+                arcToRelative(1f, 1f, 0f, false, true, -1f, 1f)
+                horizontalLineTo(7f)
+                arcToRelative(1f, 1f, 0f, false, true, -1f, -1f)
+                verticalLineTo(8f)
+                arcToRelative(1f, 1f, 0f, false, true, 1f, -1f)
                 close()
             }
+            // Document content lines
             path(
-                fill = SolidColor(Color.Black)
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(7.002f, 11f)
-                arcToRelative(1f, 1f, 0f, true, true, 2f, 0f)
-                arcToRelative(1f, 1f, 0f, false, true, -2f, 0f)
-                moveTo(7.1f, 4.995f)
-                arcToRelative(0.905f, 0.905f, 0f, true, true, 1.8f, 0f)
-                lineToRelative(-0.35f, 3.507f)
-                arcToRelative(0.552f, 0.552f, 0f, false, true, -1.1f, 0f)
-                close()
+                moveTo(12f, 13f)
+                horizontalLineTo(15f)
+                moveTo(12f, 16f)
+                horizontalLineTo(20f)
+                moveTo(12f, 20f)
+                horizontalLineTo(20f)
+                moveTo(12f, 24f)
+                horizontalLineTo(20f)
             }
         }.build()
-        
-        return _BootstrapExclamationSquare!!
+
+        return _SupplierClaimIcon!!
     }
 
-private var _BootstrapExclamationSquare: ImageVector? = null
+private var _SupplierClaimIcon: ImageVector? = null

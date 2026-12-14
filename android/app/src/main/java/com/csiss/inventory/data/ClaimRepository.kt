@@ -1,9 +1,14 @@
 package com.csiss.inventory.data
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.net.Uri
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.storage.storage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -11,6 +16,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import java.io.ByteArrayOutputStream
+import java.util.UUID
 
 @Serializable
 data class ClaimProduct(
@@ -79,6 +86,9 @@ data class SupplierClaim(
     @SerialName("resolution_reference") val resolutionReference: String? = null,
     @SerialName("resolution_notes") val resolutionNotes: String? = null,
     @SerialName("receipt_id") val receiptId: Long? = null,
+    @SerialName("refund_qr_url") val refundQrUrl: String? = null,
+    @SerialName("resolution_selected_at") val resolutionSelectedAt: String? = null,
+    @SerialName("resolution_selected_by") val resolutionSelectedBy: String? = null,
     @SerialName("created_by") val createdBy: String = "",
     @SerialName("created_by_role") val createdByRole: String? = null,
     @SerialName("created_at") val createdAt: String = "",
@@ -170,6 +180,92 @@ class ClaimRepository(private val client: SupabaseClient) {
     }
 
     /**
+     * Admin chooses REPLACEMENT (New Supply) or REFUND (Money Back + QR) after claim approval.
+     */
+    suspend fun selectResolution(
+        claimId: Long,
+        claimType: String,
+        refundQrUrl: String? = null,
+        note: String? = null
+    ) = withContext(Dispatchers.IO) {
+        client.postgrest.rpc(
+            "supplier_claim_select_resolution",
+            buildJsonObject {
+                put("p_id", JsonPrimitive(claimId))
+                put("p_claim_type", JsonPrimitive(claimType))
+                put("p_refund_qr_url", refundQrUrl?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("p_note", note?.let { JsonPrimitive(it) } ?: JsonNull)
+            }
+        )
+        Unit
+    }
+
+    /**
+     * Compresses and uploads Admin's payment QR image to private storage under product-images/claim-qr/.
+     * Prefers lossless PNG so QR finder patterns stay crisp, falling back to JPEG 90 if needed.
+     */
+    suspend fun uploadRefundQrImage(
+        resolver: ContentResolver,
+        uri: Uri
+    ): String = withContext(Dispatchers.IO) {
+        val mimeType = resolver.getType(uri).orEmpty()
+        if (mimeType.isNotEmpty() && !mimeType.startsWith("image/")) {
+            error("Please choose a valid image file for the payment QR code.")
+        }
+
+        val decoded = decodeSampledBitmapFromUri(resolver, uri, MAX_QR_DIMENSION)
+            ?: error("Couldn't read the selected QR image. Choose a PNG, JPG, WebP, or HEIC picture.")
+
+        val (ext, bytes) = try {
+            val pngOut = ByteArrayOutputStream()
+            decoded.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+            val pngBytes = pngOut.toByteArray()
+            if (pngBytes.isNotEmpty() && pngBytes.size <= MAX_QR_BYTES) {
+                "png" to pngBytes
+            } else {
+                val jpgOut = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpgOut)
+                "jpg" to jpgOut.toByteArray()
+            }
+        } finally {
+            decoded.recycle()
+        }
+
+        if (bytes.isEmpty() || bytes.size > MAX_QR_BYTES) {
+            error("QR image is too large to upload. Please choose a smaller picture.")
+        }
+
+        val path = "$CLAIM_QR_FOLDER/${UUID.randomUUID()}.$ext"
+        client.storage
+            .from(CLAIM_QR_BUCKET)
+            .upload(path, bytes)
+        path
+    }
+
+    /** Best-effort cleanup of an uploaded QR image if the RPC call fails. */
+    suspend fun deleteQrImageQuietly(path: String?) {
+        if (path.isNullOrBlank()) return
+        try {
+            client.storage
+                .from(CLAIM_QR_BUCKET)
+                .delete(path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cleanup only.
+        }
+    }
+
+    /** Downloads and decodes an authenticated QR image stored under product-images/claim-qr/. */
+    suspend fun downloadQrBitmap(path: String, maxDimension: Int = MAX_QR_DIMENSION): Bitmap? =
+        withContext(Dispatchers.IO) {
+            val bytes = client.storage
+                .from(CLAIM_QR_BUCKET)
+                .downloadAuthenticated(path)
+            decodeSampledBitmapFromBytes(bytes, maxDimension)
+        }
+
+    /**
      * Transition a claim to a new status.
      * [reference] carries courier tracking ref (DISPATCHED) or credit note/bank ref (REFUND_ISSUED / CLOSED REFUND).
      * [receiptId] links the validated Stock-In Purchase Receipt movement when closing a REPLACEMENT claim.
@@ -192,5 +288,12 @@ class ClaimRepository(private val client: SupabaseClient) {
             }
         )
         Unit
+    }
+
+    private companion object {
+        const val CLAIM_QR_BUCKET = "product-images"
+        const val CLAIM_QR_FOLDER = "claim-qr"
+        const val MAX_QR_DIMENSION = 1024
+        const val MAX_QR_BYTES = 2 * 1024 * 1024
     }
 }

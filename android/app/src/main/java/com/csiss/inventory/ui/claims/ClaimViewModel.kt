@@ -1,5 +1,8 @@
 package com.csiss.inventory.ui.claims
 
+import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +20,55 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+internal object ClaimStatusBuckets {
+    val pendingStatuses: Set<String> = setOf("PENDING")
+    val supplierActiveStatuses: Set<String> = setOf("APPROVED", "PROCESSING", "DISPATCHED")
+    val supplierDoneStatuses: Set<String> = setOf("DELIVERED", "REFUND_ISSUED", "CLOSED", "REJECTED", "CANCELLED")
+    val staffActiveStatuses: Set<String> = setOf("APPROVED", "PROCESSING", "DISPATCHED", "DELIVERED", "REFUND_ISSUED")
+    val staffDoneStatuses: Set<String> = setOf("CLOSED", "REJECTED", "CANCELLED")
+
+    fun activeStatuses(isSupplier: Boolean): Set<String> =
+        if (isSupplier) supplierActiveStatuses else staffActiveStatuses
+
+    fun doneStatuses(isSupplier: Boolean): Set<String> =
+        if (isSupplier) supplierDoneStatuses else staffDoneStatuses
+
+    fun filterClaims(
+        claims: List<SupplierClaim>,
+        options: ClaimOptions?,
+        filterStatus: String,
+        isSupplier: Boolean,
+        searchQuery: String
+    ): List<SupplierClaim> {
+        val active = activeStatuses(isSupplier)
+        val done = doneStatuses(isSupplier)
+        val statusFiltered = when (filterStatus) {
+            "ALL" -> claims
+            "ACTIVE" -> claims.filter { it.status in active }
+            "DONE" -> claims.filter { it.status in done }
+            else -> claims.filter { it.status == filterStatus }
+        }
+        val query = searchQuery.trim()
+        if (query.isEmpty()) return statusFiltered
+
+        val productsById = options?.products.orEmpty().associateBy { it.id }
+        val suppliersById = options?.suppliers.orEmpty().associateBy { it.id }
+        val batchesById = options?.batches.orEmpty().associateBy { it.id }
+
+        return statusFiltered.filter { claim ->
+            val product = productsById[claim.productId]
+            val supplier = suppliersById[claim.supplierId]
+            val batch = claim.batchId?.let { batchesById[it] }
+            claim.claimCode.orEmpty().contains(query, ignoreCase = true) ||
+                product?.name.orEmpty().contains(query, ignoreCase = true) ||
+                product?.code.orEmpty().contains(query, ignoreCase = true) ||
+                supplier?.name.orEmpty().contains(query, ignoreCase = true) ||
+                batch?.batchCode.orEmpty().contains(query, ignoreCase = true) ||
+                claim.reasonDescription.contains(query, ignoreCase = true)
+        }
+    }
+}
 
 sealed interface ClaimEvent {
     data class ClaimSaved(val claimId: Long, val isNew: Boolean) : ClaimEvent
@@ -45,17 +97,17 @@ data class ClaimUiState(
     val event: ClaimEvent? = null
 ) {
     val pendingCount: Int
-        get() = claims.count { it.status == "PENDING" }
+        get() = claims.count { it.status in ClaimStatusBuckets.pendingStatuses }
 
-    val inProgressCount: Int
-        get() = claims.count {
-            it.status in setOf("APPROVED", "PROCESSING", "DISPATCHED", "DELIVERED", "REFUND_ISSUED")
-        }
+    fun activeCount(isSupplierView: Boolean): Int {
+        val active = ClaimStatusBuckets.activeStatuses(isSupplierView)
+        return claims.count { it.status in active }
+    }
 
-    val closedCount: Int
-        get() = claims.count {
-            it.status in setOf("CLOSED", "REJECTED", "CANCELLED")
-        }
+    fun doneCount(isSupplierView: Boolean): Int {
+        val done = ClaimStatusBuckets.doneStatuses(isSupplierView)
+        return claims.count { it.status in done }
+    }
 
     val isSupplier: Boolean get() = options?.role == "SUPPLIER"
     val isAdmin: Boolean get() = options?.role == "ADMIN"
@@ -288,6 +340,74 @@ class ClaimViewModel(
             }
         }
     }
+
+    fun selectResolution(
+        claimId: Long,
+        claimType: String,
+        qrUri: Uri?,
+        resolver: ContentResolver?,
+        existingQrPath: String?,
+        note: String? = null
+    ) {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, actionError = null) }
+            var uploadedPath: String? = null
+            try {
+                val normalizedType = claimType.trim().uppercase()
+                val qrPath = if (normalizedType == "REFUND") {
+                    when {
+                        qrUri != null && resolver != null -> {
+                            repo.uploadRefundQrImage(resolver, qrUri).also { uploadedPath = it }
+                        }
+                        !existingQrPath.isNullOrBlank() -> existingQrPath
+                        else -> error("Please provide a payment QR code image when claiming money back.")
+                    }
+                } else {
+                    null
+                }
+
+                repo.selectResolution(
+                    claimId = claimId,
+                    claimType = normalizedType,
+                    refundQrUrl = qrPath,
+                    note = note
+                )
+
+                val summary = if (normalizedType == "REFUND") {
+                    "Resolution selected: Claim Money Back with QR code."
+                } else {
+                    "Resolution selected: Receive New Supply."
+                }
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        actionError = null,
+                        message = summary,
+                        event = ClaimEvent.ClaimTransitioned("APPROVED")
+                    )
+                }
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repo.deleteQrImageQuietly(uploadedPath)
+                Log.e("ClaimResolution", "Failed to save resolution for claim $claimId", e)
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        actionError = friendlyError(
+                            e,
+                            "Unable to save resolution selection. Please check the QR image and try again."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun downloadQrBitmap(path: String): Bitmap? =
+        repo.downloadQrBitmap(path)
 
     fun clearFormError() {
         _uiState.update { it.copy(formError = null) }
