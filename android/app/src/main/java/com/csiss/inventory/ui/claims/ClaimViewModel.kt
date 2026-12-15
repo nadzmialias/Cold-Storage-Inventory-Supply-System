@@ -393,13 +393,23 @@ class ClaimViewModel(
             } catch (e: Exception) {
                 repo.deleteQrImageQuietly(uploadedPath)
                 Log.e("ClaimResolution", "Failed to save resolution for claim $claimId", e)
+                val msg = e.message.orEmpty()
+                val detailedError = when {
+                    msg.contains("row-level security", ignoreCase = true) ||
+                        msg.contains("403", ignoreCase = true) ||
+                        msg.contains("Unauthorized", ignoreCase = true) ->
+                        "Upload blocked by Supabase Storage permissions. Ensure migration 20261214173000 is applied and your account is an active Admin."
+                    msg.contains("supplier_claim_select_resolution", ignoreCase = true) ->
+                        "Database function supplier_claim_select_resolution is missing. Run migration 20261214173000 in Supabase SQL Editor."
+                    else -> friendlyError(
+                        e,
+                        "Unable to save resolution selection. Please check the QR image and try again."
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
-                        actionError = friendlyError(
-                            e,
-                            "Unable to save resolution selection. Please check the QR image and try again."
-                        )
+                        actionError = detailedError
                     )
                 }
             }
@@ -408,6 +418,9 @@ class ClaimViewModel(
 
     suspend fun downloadQrBitmap(path: String): Bitmap? =
         repo.downloadQrBitmap(path)
+
+    suspend fun decodeQrBitmapFromUri(resolver: ContentResolver, uri: Uri): Bitmap? =
+        repo.decodeQrBitmapFromUri(resolver, uri)
 
     fun clearFormError() {
         _uiState.update { it.copy(formError = null) }

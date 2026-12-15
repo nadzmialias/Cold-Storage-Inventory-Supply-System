@@ -201,6 +201,35 @@ class ClaimRepository(private val client: SupabaseClient) {
     }
 
     /**
+     * Reads a picked image URI in a single stream pass and decodes a bounded Bitmap.
+     * Avoids reopening content URIs multiple times on Android Photo Picker / OEM galleries.
+     */
+    suspend fun decodeQrBitmapFromUri(
+        resolver: ContentResolver,
+        uri: Uri,
+        maxDimension: Int = MAX_QR_DIMENSION
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val rawBytes = resolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_SOURCE_QR_BYTES) {
+                    error("Selected image exceeds 15 MB. Please choose a smaller picture.")
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return@withContext null
+
+        if (rawBytes.isEmpty()) return@withContext null
+        decodeSampledBitmapFromBytes(rawBytes, maxDimension)
+    }
+
+    /**
      * Compresses and uploads Admin's payment QR image to private storage under product-images/claim-qr/.
      * Prefers lossless PNG so QR finder patterns stay crisp, falling back to JPEG 90 if needed.
      */
@@ -209,11 +238,11 @@ class ClaimRepository(private val client: SupabaseClient) {
         uri: Uri
     ): String = withContext(Dispatchers.IO) {
         val mimeType = resolver.getType(uri).orEmpty()
-        if (mimeType.isNotEmpty() && !mimeType.startsWith("image/")) {
+        if (mimeType.isNotEmpty() && !mimeType.startsWith("image/") && mimeType != "application/octet-stream") {
             error("Please choose a valid image file for the payment QR code.")
         }
 
-        val decoded = decodeSampledBitmapFromUri(resolver, uri, MAX_QR_DIMENSION)
+        val decoded = decodeQrBitmapFromUri(resolver, uri, MAX_QR_DIMENSION)
             ?: error("Couldn't read the selected QR image. Choose a PNG, JPG, WebP, or HEIC picture.")
 
         val (ext, bytes) = try {
@@ -295,5 +324,6 @@ class ClaimRepository(private val client: SupabaseClient) {
         const val CLAIM_QR_FOLDER = "claim-qr"
         const val MAX_QR_DIMENSION = 1024
         const val MAX_QR_BYTES = 2 * 1024 * 1024
+        const val MAX_SOURCE_QR_BYTES = 15 * 1024 * 1024
     }
 }

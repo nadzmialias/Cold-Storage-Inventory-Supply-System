@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -42,9 +43,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.BuildConfig
 import com.csiss.inventory.data.ClaimHistory
 import com.csiss.inventory.data.ClaimOptions
-import com.csiss.inventory.data.ClaimReceipt
 import com.csiss.inventory.data.SupplierClaim
-import com.csiss.inventory.data.decodeSampledBitmapFromUri
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
@@ -125,6 +124,28 @@ fun ClaimScreen(
     var editClaimId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showActionDialog by rememberSaveable { mutableStateOf<String?>(null) }
     var resolutionDialogInitialOption by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedQrUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var qrPickError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val qrPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedQrUriString = uri.toString()
+            qrPickError = null
+            vm.clearActionError()
+        }
+    }
+
+    val qrFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            pickedQrUriString = uri.toString()
+            qrPickError = null
+            vm.clearActionError()
+        }
+    }
 
     val selectedClaim = remember(uiState.claims, selectedClaimId) {
         selectedClaimId?.let { id -> uiState.claims.firstOrNull { it.id == id } }
@@ -147,6 +168,8 @@ fun ClaimScreen(
             showDetail = false
             showActionDialog = null
             resolutionDialogInitialOption = null
+            pickedQrUriString = null
+            qrPickError = null
             selectedClaimId = null
             vm.clearDetail()
         }
@@ -163,6 +186,8 @@ fun ClaimScreen(
             is ClaimEvent.ClaimTransitioned -> {
                 showActionDialog = null
                 resolutionDialogInitialOption = null
+                pickedQrUriString = null
+                qrPickError = null
                 showDetail = false
                 selectedClaimId = null
                 vm.clearDetail()
@@ -440,6 +465,8 @@ fun ClaimScreen(
             },
             onSelectResolution = { initialOption ->
                 vm.clearActionError()
+                pickedQrUriString = null
+                qrPickError = null
                 resolutionDialogInitialOption = initialOption
             },
             onLoadQrBitmap = { path -> vm.downloadQrBitmap(path) }
@@ -479,22 +506,9 @@ fun ClaimScreen(
 
     val activeAction = showActionDialog
     if (activeAction != null && selectedClaim != null) {
-        val productUnit = uiState.options?.products
-            ?.firstOrNull { it.id == selectedClaim.productId }
-            ?.unit
-            .orEmpty()
-        val matchingReceipts = remember(uiState.options?.receipts, selectedClaim) {
-            uiState.options?.receipts.orEmpty().filter { r ->
-                r.productId == selectedClaim.productId &&
-                    r.supplierId == selectedClaim.supplierId &&
-                    r.quantity >= selectedClaim.affectedQuantity
-            }
-        }
         ClaimActionDialog(
             action = activeAction,
             claim = selectedClaim,
-            matchingReceipts = matchingReceipts,
-            unit = productUnit,
             isSubmitting = uiState.isSubmitting,
             serverError = uiState.actionError,
             onClearServerError = { vm.clearActionError() },
@@ -522,13 +536,45 @@ fun ClaimScreen(
         AdminResolutionDialog(
             claim = selectedClaim,
             initialOption = initialResolutionOption,
+            pickedQrUriString = pickedQrUriString,
+            qrPickError = qrPickError,
             isSubmitting = uiState.isSubmitting,
             serverError = uiState.actionError,
             onClearServerError = { vm.clearActionError() },
+            onPickFromGallery = {
+                qrPickError = null
+                vm.clearActionError()
+                val launched = runCatching {
+                    if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+                        qrPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    } else {
+                        qrFilePicker.launch("image/*")
+                    }
+                }.isSuccess
+                if (!launched) {
+                    val fallbackLaunched = runCatching { qrFilePicker.launch("image/*") }.isSuccess
+                    if (!fallbackLaunched) {
+                        qrPickError = "No photo picker or file browser app is available on this device."
+                    }
+                }
+            },
+            onPickFromFiles = {
+                qrPickError = null
+                vm.clearActionError()
+                val launched = runCatching { qrFilePicker.launch("image/*") }.isSuccess
+                if (!launched) {
+                    qrPickError = "No file browser app is available on this device."
+                }
+            },
+            onDecodeUriBitmap = { uri -> vm.decodeQrBitmapFromUri(context.contentResolver, uri) },
             onLoadQrBitmap = { path -> vm.downloadQrBitmap(path) },
             onDismiss = {
                 if (!uiState.isSubmitting) {
                     resolutionDialogInitialOption = null
+                    pickedQrUriString = null
+                    qrPickError = null
                     vm.clearActionError()
                 }
             },
@@ -602,11 +648,15 @@ private fun ClaimCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(8.dp))
+            val showResolvedType = !claim.resolutionSelectedAt.isNullOrBlank() ||
+                claim.status !in setOf("PENDING", "APPROVED")
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TypeChip(claim.claimType)
+                if (showResolvedType) {
+                    TypeChip(claim.claimType)
+                }
                 PriorityChip(claim.priority)
                 Text(
                     text = "Qty: ${formatClaimQuantity(claim.affectedQuantity, productUnit)}",
@@ -650,10 +700,12 @@ private fun ClaimDetailSheet(
         else -> "—"
     }
     val resolutionSelected = !claim.resolutionSelectedAt.isNullOrBlank()
+    val showResolvedType = resolutionSelected || claim.status !in setOf("PENDING", "APPROVED")
     val resolutionLabel = when {
         resolutionSelected && claim.claimType == "REFUND" -> "Claim Money Back (Refund)"
         resolutionSelected && claim.claimType == "REPLACEMENT" -> "Receive New Supply (Replacement)"
         claim.status == "APPROVED" -> "Awaiting Admin Selection"
+        claim.status == "PENDING" -> "Selected by Admin after approval"
         else -> formatStatusLabel(claim.claimType)
     }
 
@@ -673,7 +725,11 @@ private fun ClaimDetailSheet(
                         color = Navy
                     )
                     Text(
-                        text = "${claim.claimType} · ${claim.reasonCategory.replace('_', ' ')}",
+                        text = if (showResolvedType) {
+                            "${claim.claimType} · ${claim.reasonCategory.replace('_', ' ')}"
+                        } else {
+                            claim.reasonCategory.replace('_', ' ')
+                        },
                         fontSize = 13.sp,
                         color = Muted
                     )
@@ -967,7 +1023,7 @@ private fun ActionButtons(
                     .defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Navy)
             ) {
-                Text("Mark as Done — Link Stock-In")
+                Text("Mark as Done")
             }
         }
 
@@ -979,7 +1035,7 @@ private fun ActionButtons(
                     .defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Navy)
             ) {
-                Text("Mark as Done — Money Received")
+                Text("Mark as Done")
             }
         }
     }
@@ -1003,7 +1059,7 @@ private fun ClaimFormDialog(
     var quantity by rememberSaveable(key) {
         mutableStateOf(existing?.affectedQuantity?.let { formatClaimQuantity(it) } ?: "")
     }
-    var claimType by rememberSaveable(key) { mutableStateOf(existing?.claimType ?: "REPLACEMENT") }
+    val defaultClaimType = existing?.claimType ?: "REPLACEMENT"
     var reasonCategory by rememberSaveable(key) { mutableStateOf(existing?.reasonCategory ?: "") }
     var reasonDescription by rememberSaveable(key) { mutableStateOf(existing?.reasonDescription ?: "") }
     var evidenceUrl by rememberSaveable(key) { mutableStateOf(existing?.evidenceUrl ?: "") }
@@ -1259,22 +1315,6 @@ private fun ClaimFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Claim Type toggle
-                Text("Claim Type *", fontSize = 12.sp, color = Muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("REPLACEMENT", "REFUND").forEach { t ->
-                        FilterChip(
-                            selected = claimType == t,
-                            enabled = !isSubmitting,
-                            onClick = {
-                                claimType = t
-                                if (serverError != null) onClearServerError()
-                            },
-                            label = { Text(formatStatusLabel(t)) }
-                        )
-                    }
-                }
-
                 // Reason Category
                 ExposedDropdownMenuBox(
                     expanded = categoryExpanded,
@@ -1410,7 +1450,7 @@ private fun ClaimFormDialog(
                         selectedSupplierId,
                         selectedBatchId,
                         qty,
-                        claimType,
+                        defaultClaimType,
                         reasonCategory,
                         reasonDescription.trim(),
                         trimmedEvidence.takeIf { it.isNotBlank() },
@@ -1442,13 +1482,10 @@ private fun ClaimFormDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClaimActionDialog(
     action: String,
     claim: SupplierClaim,
-    matchingReceipts: List<ClaimReceipt>,
-    unit: String,
     isSubmitting: Boolean,
     serverError: String?,
     onClearServerError: () -> Unit,
@@ -1457,16 +1494,7 @@ private fun ClaimActionDialog(
 ) {
     val stateKey = "${action}_${claim.id}"
     var note by rememberSaveable(stateKey) { mutableStateOf("") }
-    var reference by rememberSaveable(stateKey) {
-        mutableStateOf(
-            when (action) {
-                "CLOSE_REFUND" -> claim.resolutionReference.orEmpty()
-                "CLOSE_REPLACEMENT" -> matchingReceipts.firstOrNull()?.movementId?.toString().orEmpty()
-                else -> ""
-            }
-        )
-    }
-    var receiptPickerExpanded by remember { mutableStateOf(false) }
+    var reference by rememberSaveable(stateKey) { mutableStateOf("") }
     var attemptedConfirm by rememberSaveable(stateKey) { mutableStateOf(false) }
 
     val (title, targetStatus, needsNote, needsRef) = when (action) {
@@ -1477,22 +1505,16 @@ private fun ClaimActionDialog(
         "DISPATCHED" -> Quad("Enter Courier Tracking Ref", "DISPATCHED", false, true)
         "DELIVERED" -> Quad("Confirm Delivery", "DELIVERED", false, false)
         "REFUND_ISSUED" -> Quad("Enter Refund Reference", "REFUND_ISSUED", false, true)
-        "CLOSE_REPLACEMENT" -> Quad("Mark as Done — Link Stock-In", "CLOSED", false, true)
-        "CLOSE_REFUND" -> Quad("Mark as Done — Money Received", "CLOSED", false, true)
+        "CLOSE_REPLACEMENT" -> Quad("Mark as Done", "CLOSED", false, false)
+        "CLOSE_REFUND" -> Quad("Mark as Done", "CLOSED", false, false)
         else -> Quad(action, action, false, false)
     }
 
-    val parsedReceiptId = reference.trim().toLongOrNull()
     val noteError = if (attemptedConfirm && needsNote && note.isBlank()) {
         if (action == "REJECT") "Please enter a rejection reason." else "This field is required."
     } else null
-    val refError = if (attemptedConfirm && needsRef) {
-        when {
-            reference.isBlank() -> "This field is required."
-            action == "CLOSE_REPLACEMENT" && (parsedReceiptId == null || parsedReceiptId <= 0L) ->
-                "Enter a valid numeric Stock-In Movement ID."
-            else -> null
-        }
+    val refError = if (attemptedConfirm && needsRef && reference.isBlank()) {
+        "This field is required."
     } else null
 
     val isDestructive = action == "REJECT" || action == "CANCEL"
@@ -1529,75 +1551,13 @@ private fun ClaimActionDialog(
                     "PROCESSING" -> Text("Mark this approved claim as Processing?")
                     "DELIVERED" -> Text("Confirm that the replacement delivery has been completed?")
                     "CLOSE_REPLACEMENT" -> Text(
-                        "Link the Stock-In Purchase Receipt recorded for this replacement (at least ${formatClaimQuantity(claim.affectedQuantity, unit)}) to mark this claim as Done."
+                        "Confirm that the replacement stock has been received and mark this claim as Done?"
                     )
                     "CLOSE_REFUND" -> Text(
-                        "Confirm you have received the refunded money and verify the reference below to mark this claim as Done."
+                        "Confirm that the refunded money has been received and mark this claim as Done?"
                     )
                     "REFUND_ISSUED" -> Text("Pay using the administrator's QR code, then enter your transfer reference or credit note number.")
                     "DISPATCHED" -> Text("Enter the courier tracking reference for the dispatched replacement.")
-                }
-
-                if (action == "CLOSE_REPLACEMENT") {
-                    if (matchingReceipts.isNotEmpty()) {
-                        val selectedReceipt = matchingReceipts.firstOrNull {
-                            it.movementId == parsedReceiptId
-                        }
-                        ExposedDropdownMenuBox(
-                            expanded = receiptPickerExpanded,
-                            onExpandedChange = { if (!isSubmitting) receiptPickerExpanded = it }
-                        ) {
-                            OutlinedTextField(
-                                value = selectedReceipt?.let { r ->
-                                    "#${r.movementId} · ${r.batchCode} (${formatClaimQuantity(r.quantity, unit)})"
-                                } ?: "Choose matching Stock-In receipt",
-                                onValueChange = {},
-                                readOnly = true,
-                                enabled = !isSubmitting,
-                                label = { Text("Matching Stock-In Receipts") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(receiptPickerExpanded) },
-                                modifier = Modifier
-                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                                    .fillMaxWidth()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = receiptPickerExpanded,
-                                onDismissRequest = { receiptPickerExpanded = false }
-                            ) {
-                                matchingReceipts.forEach { r ->
-                                    val datePart = r.createdAt.takeIf { it.isNotBlank() }
-                                        ?.let { " · ${formatClaimTimestamp(it)}" }
-                                        .orEmpty()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "Movement #${r.movementId} · ${r.batchCode} · ${formatClaimQuantity(r.quantity, unit)}$datePart"
-                                            )
-                                        },
-                                        onClick = {
-                                            reference = r.movementId.toString()
-                                            receiptPickerExpanded = false
-                                            if (serverError != null) onClearServerError()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = AmberBg,
-                            border = BorderStroke(1.dp, AmberBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "No matching unlinked Stock-In Purchase Receipt found yet for this product, supplier, and quantity. Record the replacement Stock-In in Stock Management first, or enter a valid Movement ID below.",
-                                color = AmberText,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
                 }
 
                 if (needsRef) {
@@ -1611,18 +1571,11 @@ private fun ClaimActionDialog(
                         isError = refError != null,
                         supportingText = refError?.let { msg -> { Text(msg) } },
                         singleLine = true,
-                        keyboardOptions = if (action == "CLOSE_REPLACEMENT") {
-                            KeyboardOptions(keyboardType = KeyboardType.Number)
-                        } else {
-                            KeyboardOptions.Default
-                        },
                         label = {
                             Text(
                                 when (action) {
-                                    "CLOSE_REPLACEMENT" -> "Stock-In Movement ID *"
                                     "DISPATCHED" -> "Courier Tracking Reference *"
                                     "REFUND_ISSUED" -> "Credit Note / Bank Ref *"
-                                    "CLOSE_REFUND" -> "Verified Refund Reference *"
                                     else -> "Reference *"
                                 }
                             )
@@ -1631,7 +1584,7 @@ private fun ClaimActionDialog(
                     )
                 }
 
-                if (needsNote || action == "CANCEL" || action == "CLOSE_REFUND") {
+                if (needsNote || action == "CANCEL") {
                     OutlinedTextField(
                         value = note,
                         onValueChange = {
@@ -1644,7 +1597,6 @@ private fun ClaimActionDialog(
                                 when (action) {
                                     "REJECT" -> "Rejection Reason *"
                                     "CANCEL" -> "Cancellation Note (optional)"
-                                    "CLOSE_REFUND" -> "Verification Note (optional)"
                                     else -> "Note"
                                 }
                             )
@@ -1668,17 +1620,11 @@ private fun ClaimActionDialog(
                     attemptedConfirm = true
                     if (needsNote && note.isBlank()) return@Button
                     if (needsRef && reference.isBlank()) return@Button
-                    val receiptId = if (action == "CLOSE_REPLACEMENT") {
-                        parsedReceiptId?.takeIf { it > 0L } ?: return@Button
-                    } else null
-                    val ref = if (action != "CLOSE_REPLACEMENT") {
-                        reference.trim().takeIf { it.isNotBlank() }
-                    } else null
                     onConfirm(
                         targetStatus,
                         note.trim().takeIf { it.isNotBlank() },
-                        ref,
-                        receiptId
+                        reference.trim().takeIf { it.isNotBlank() },
+                        null
                     )
                 }
             ) {
@@ -1712,21 +1658,24 @@ private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 private fun AdminResolutionDialog(
     claim: SupplierClaim,
     initialOption: String,
+    pickedQrUriString: String?,
+    qrPickError: String?,
     isSubmitting: Boolean,
     serverError: String?,
     onClearServerError: () -> Unit,
+    onPickFromGallery: () -> Unit,
+    onPickFromFiles: () -> Unit,
+    onDecodeUriBitmap: suspend (Uri) -> Bitmap?,
     onLoadQrBitmap: suspend (String) -> Bitmap?,
     onDismiss: () -> Unit,
     onConfirm: (chosenType: String, qrUri: Uri?, note: String?) -> Unit
 ) {
-    val context = LocalContext.current
     val stateKey = "res_${claim.id}"
     var selectedType by rememberSaveable(stateKey) {
         mutableStateOf(
             if (initialOption.uppercase(Locale.US) == "REFUND") "REFUND" else "REPLACEMENT"
         )
     }
-    var pickedQrUriString by rememberSaveable(stateKey) { mutableStateOf<String?>(null) }
     var note by rememberSaveable(stateKey) { mutableStateOf("") }
     var attemptedConfirm by rememberSaveable(stateKey) { mutableStateOf(false) }
 
@@ -1735,11 +1684,11 @@ private fun AdminResolutionDialog(
     }
     val existingQrPath = claim.refundQrUrl?.takeIf { it.isNotBlank() }
 
-    val qrPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            pickedQrUriString = uri.toString()
-            if (serverError != null) onClearServerError()
-        }
+    var isDecodingPreview by remember(pickedQrUriString, existingQrPath, selectedType) {
+        mutableStateOf(false)
+    }
+    var previewDecodeError by remember(pickedQrUriString, existingQrPath, selectedType) {
+        mutableStateOf<String?>(null)
     }
 
     val previewBitmap by produceState<Bitmap?>(
@@ -1750,35 +1699,58 @@ private fun AdminResolutionDialog(
     ) {
         if (selectedType != "REFUND") {
             value = null
+            isDecodingPreview = false
+            previewDecodeError = null
             return@produceState
         }
-        value = when {
-            pickedQrUri != null -> withContext(Dispatchers.IO) {
-                runCatching {
-                    decodeSampledBitmapFromUri(context.contentResolver, pickedQrUri, MAX_EVIDENCE_IMAGE_DIM)
-                }.getOrNull()
+        when {
+            pickedQrUri != null -> {
+                isDecodingPreview = true
+                previewDecodeError = null
+                val decoded = runCatching { onDecodeUriBitmap(pickedQrUri) }
+                value = decoded.getOrNull()
+                if (value == null) {
+                    previewDecodeError = decoded.exceptionOrNull()?.message
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Could not read the selected image. Choose a PNG, JPG, WebP, or HEIC picture."
+                }
+                isDecodingPreview = false
             }
             existingQrPath != null -> {
                 val cached = ClaimEvidenceImageCache.get("qr:$existingQrPath")
                 if (cached != null) {
-                    cached
+                    value = cached
+                    isDecodingPreview = false
+                    previewDecodeError = null
                 } else {
+                    isDecodingPreview = true
+                    previewDecodeError = null
                     val loaded = runCatching { onLoadQrBitmap(existingQrPath) }.getOrNull()
                     if (loaded != null) {
                         ClaimEvidenceImageCache.put("qr:$existingQrPath", loaded)
                     }
-                    loaded
+                    value = loaded
+                    isDecodingPreview = false
                 }
             }
-            else -> null
+            else -> {
+                value = null
+                isDecodingPreview = false
+                previewDecodeError = null
+            }
         }
     }
 
     val needsQr = selectedType == "REFUND"
-    val hasQr = pickedQrUri != null || existingQrPath != null
-    val qrError = if (attemptedConfirm && needsQr && !hasQr) {
-        "Please upload a payment QR code picture when claiming money back."
-    } else null
+    val hasValidPickedQr = pickedQrUri != null && previewDecodeError == null
+    val hasQr = hasValidPickedQr || existingQrPath != null
+    val qrError = when {
+        !qrPickError.isNullOrBlank() -> qrPickError
+        !previewDecodeError.isNullOrBlank() -> previewDecodeError
+        attemptedConfirm && needsQr && !hasQr ->
+            "Please upload a payment QR code picture when claiming money back."
+        else -> null
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -1846,7 +1818,20 @@ private fun AdminResolutionDialog(
                         color = Navy
                     )
 
-                    if (previewBitmap != null) {
+                    if (isDecodingPreview) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Navy
+                            )
+                            Text("Loading QR preview…", fontSize = 12.sp, color = Muted)
+                        }
+                    } else if (previewBitmap != null) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
@@ -1867,13 +1852,25 @@ private fun AdminResolutionDialog(
 
                     OutlinedButton(
                         enabled = !isSubmitting,
-                        onClick = { qrPicker.launch("image/*") },
+                        onClick = onPickFromGallery,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
                             if (hasQr) "Change QR Picture" else "Upload QR Picture"
+                        )
+                    }
+
+                    TextButton(
+                        enabled = !isSubmitting,
+                        onClick = onPickFromFiles,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Text(
+                            text = "Or browse device files",
+                            color = Navy,
+                            fontSize = 12.sp
                         )
                     }
 
@@ -1914,12 +1911,12 @@ private fun AdminResolutionDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && !isDecodingPreview,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (selectedType == "REFUND") Success else Navy
                 ),
                 onClick = {
-                    if (isSubmitting) return@Button
+                    if (isSubmitting || isDecodingPreview) return@Button
                     attemptedConfirm = true
                     if (selectedType == "REFUND" && !hasQr) return@Button
                     onConfirm(
