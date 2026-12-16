@@ -1185,6 +1185,14 @@ private fun ReorderActionDialog(
 
     val requiresReason = action in setOf("CANCELLED", "REJECTED", "ADMIN_REJECTED")
     val isDestructive = requiresReason
+    val supplierNoteExample = when (action) {
+        "ACCEPTED" -> "E.g. Delivery scheduled for tomorrow morning."
+        "PREPARING" -> "E.g. Packed and ready for collection at 10 AM."
+        "DISPATCHED" -> "E.g. Expected arrival at 11 AM."
+        "DELIVERED" -> "E.g. Handed over to receiving staff at 10:55 AM."
+        else -> null
+    }
+    var noteExpanded by rememberSaveable(stateKey) { mutableStateOf(false) }
 
     val label = when (action) {
         "CANCELLED" -> "Cancellation reason *"
@@ -1299,18 +1307,28 @@ private fun ReorderActionDialog(
                     }
                 }
 
-                ReorderField(
-                    value = input,
-                    onChange = {
-                        input = it
-                        if (error != null) onClearError()
-                    },
-                    label = label,
-                    enabled = !isSubmitting,
-                    keyboardType = if (action == "RECEIVED") KeyboardType.Number else KeyboardType.Text,
-                    singleLine = action == "RECEIVED",
-                    minLines = if (action == "RECEIVED") 1 else 2
-                )
+                if (supplierNoteExample != null && !noteExpanded) {
+                    TextButton(
+                        enabled = !isSubmitting,
+                        onClick = { noteExpanded = true }
+                    ) {
+                        Text("Add a note (optional)")
+                    }
+                } else {
+                    ReorderField(
+                        value = input,
+                        onChange = {
+                            input = it
+                            if (error != null) onClearError()
+                        },
+                        label = label,
+                        enabled = !isSubmitting,
+                        keyboardType = if (action == "RECEIVED") KeyboardType.Number else KeyboardType.Text,
+                        singleLine = action == "RECEIVED",
+                        minLines = if (action == "RECEIVED") 1 else 2,
+                        example = supplierNoteExample
+                    )
+                }
 
                 if (action == "RECEIVED") {
                     ReorderField(
@@ -1369,12 +1387,14 @@ private fun ReorderField(
     enabled: Boolean,
     keyboardType: KeyboardType = KeyboardType.Text,
     singleLine: Boolean = true,
-    minLines: Int = 1
+    minLines: Int = 1,
+    example: String? = null
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
         label = { Text(label) },
+        placeholder = { example?.let { Text(it) } },
         enabled = enabled,
         singleLine = singleLine,
         minLines = minLines,
