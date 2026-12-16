@@ -353,7 +353,7 @@ fun ReorderScreen(
                                     viewModel.clearFormError()
                                 }
                             },
-                            onSave = { product, supplier, quantity, priority, reason, expectedDate, reference, notes ->
+                            onSave = { product, supplier, quantity, priority, reason, expectedDate, notes ->
                                 viewModel.save(
                                     requestId = selected?.id,
                                     productId = product,
@@ -362,7 +362,7 @@ fun ReorderScreen(
                                     priority = priority,
                                     additionalReason = reason,
                                     expectedDelivery = expectedDate,
-                                    reference = reference,
+                                    reference = selected?.reference.orEmpty(),
                                     notes = notes
                                 )
                             }
@@ -463,9 +463,7 @@ fun ReorderScreen(
                                 "Expected delivery",
                                 selected.date?.let { formatDateDisplay(it) } ?: "To be confirmed"
                             )
-                            if (selected.reference.isNotBlank()) {
-                                DetailLine("Reference", selected.reference)
-                            }
+                            DetailLine("Reference", selected.reference.ifBlank { "RO-${selected.id}" })
                             if (selected.notes.isNotBlank()) {
                                 DetailLine("Notes", selected.notes)
                             }
@@ -893,7 +891,7 @@ private fun ReorderForm(
     serverError: String?,
     onClearServerError: () -> Unit,
     onBack: () -> Unit,
-    onSave: (Long, Long, BigDecimal, String, String, String?, String, String) -> Unit
+    onSave: (Long, Long, BigDecimal, String, String, String?, String) -> Unit
 ) {
     val formKey = "${request?.id ?: -1L}_${initialProduct?.id ?: -1L}"
     val activeSuppliers = remember(data.suppliers, request?.supplierId) {
@@ -917,7 +915,6 @@ private fun ReorderForm(
     // Persisted independently of product/supplier switches so typed text is never wiped
     var reason by rememberSaveable(formKey) { mutableStateOf(request?.additionalReason.orEmpty()) }
     var expectedDate by rememberSaveable(formKey) { mutableStateOf(request?.date.orEmpty()) }
-    var reference by rememberSaveable(formKey) { mutableStateOf(request?.reference.orEmpty()) }
     var notes by rememberSaveable(formKey) { mutableStateOf(request?.notes.orEmpty()) }
 
     val openOrders = remember(rows, product, request?.id) {
@@ -1029,16 +1026,6 @@ private fun ReorderForm(
         )
 
         ReorderField(
-            value = reference,
-            onChange = {
-                if (it.length <= 100) reference = it
-                if (serverError != null) onClearServerError()
-            },
-            label = "Reference / PO number (optional)",
-            enabled = !isSubmitting
-        )
-
-        ReorderField(
             value = notes,
             onChange = {
                 if (it.length <= 1000) notes = it
@@ -1112,7 +1099,6 @@ private fun ReorderForm(
                 priority,
                 reason.trim(),
                 expectedDate.trim().takeIf { it.isNotBlank() },
-                reference.trim(),
                 notes.trim()
             )
         }
