@@ -662,25 +662,12 @@ private fun TemperatureChart(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Temperature over time",
-                    color = TextDark,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 15.sp
-                )
-                Text(
-                    text = "Target: ${formatTemp(storage.minTemperature)} – ${formatTemp(storage.maxTemperature)}",
-                    style = TabularDigitsStyle,
-                    color = ChartLineBlue,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
+            Text(
+                text = "Temperature over time",
+                color = TextDark,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp
+            )
 
             if (points.size < 2) {
                 Text(
@@ -701,28 +688,14 @@ private fun TemperatureChart(
                 storage.maxTemperature.toFloat()
             ) + 2f
 
-            val firstEpoch = points.first().instant.toEpochMilli()
-            val lastEpoch = points.last().instant.toEpochMilli()
-            val spanMillis = (lastEpoch - firstEpoch).coerceAtLeast(0L)
             val gapThresholdMillis = 5L * 60L * 1000L // >5 min gap renders dashed segment to highlight outages
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "High ${formatTemp(maxValue.toDouble())}",
-                    style = TabularDigitsStyle,
-                    color = ChartAxisText,
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = "Max limit ${formatTemp(storage.maxTemperature)}",
-                    style = TabularDigitsStyle,
-                    color = ChartLineBlue,
-                    fontSize = 11.sp
-                )
-            }
+            Text(
+                text = "Max limit ${formatTemp(storage.maxTemperature)}",
+                style = TabularDigitsStyle,
+                color = ChartLineBlue,
+                fontSize = 11.sp
+            )
 
             Canvas(
                 modifier = Modifier
@@ -738,14 +711,8 @@ private fun TemperatureChart(
                 val plotHeight = size.height - pad * 2f
                 val tempSpan = (maxValue - minValue).coerceAtLeast(0.1f)
 
-                fun xPosition(index: Int, pt: ChartPoint): Float {
-                    return if (spanMillis > 0L) {
-                        val ratio = (pt.instant.toEpochMilli() - firstEpoch).toFloat() / spanMillis.toFloat()
-                        pad + ratio.coerceIn(0f, 1f) * plotWidth
-                    } else {
-                        pad + (index.toFloat() / (points.size - 1).toFloat()) * plotWidth
-                    }
-                }
+                fun xPosition(index: Int): Float =
+                    pad + (index.toFloat() / (points.size - 1).toFloat()) * plotWidth
 
                 fun yPosition(temp: Float): Float =
                     size.height - pad - ((temp - minValue) / tempSpan) * plotHeight
@@ -783,7 +750,7 @@ private fun TemperatureChart(
                 }
 
                 val coords = points.mapIndexed { index, pt ->
-                    Offset(xPosition(index, pt), yPosition(pt.log.temperature.toFloat()))
+                    Offset(xPosition(index), yPosition(pt.log.temperature.toFloat()))
                 }
 
                 // Draw solid segments for continuous readings, dashed across >5m sensor outage gaps
@@ -828,23 +795,12 @@ private fun TemperatureChart(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Low ${formatTemp(minValue.toDouble())}",
-                    style = TabularDigitsStyle,
-                    color = ChartAxisText,
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = "Min limit ${formatTemp(storage.minTemperature)}",
-                    style = TabularDigitsStyle,
-                    color = ChartLineBlue,
-                    fontSize = 11.sp
-                )
-            }
+            Text(
+                text = "Min limit ${formatTemp(storage.minTemperature)}",
+                style = TabularDigitsStyle,
+                color = ChartLineBlue,
+                fontSize = 11.sp
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
