@@ -9,6 +9,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.csiss.inventory.R
 import com.csiss.inventory.data.SystemAlertRow
 
 object AlertNotificationHelper {
@@ -50,7 +51,8 @@ object AlertNotificationHelper {
 
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setSmallIcon(R.drawable.ic_stat_csiss)
+            .setColor(ContextCompat.getColor(context, R.color.csiss_splash_navy))
             .setContentTitle("⚠️ CSISS Alert (${openAlerts.size} Active)")
             .setContentText(summaryText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summaryText))

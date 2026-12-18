@@ -15,7 +15,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,13 +54,12 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.csiss.inventory.data.Authentication
+import com.csiss.inventory.ui.components.CsissBrandBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private val HeaderDarkNavy = Color(0xFF0F2138)
-private val HeaderBadgeBg = Color(0xFF1A3557)
 private val HeaderSubtitle = Color(0xFFBAE6FD)
-private val IceBlue = Color(0xFF34B9DB)
 private val Navy = Color(0xFF132945)
 private val FrostSurface = Color(0xFFF7FAFD)
 private val TextPrimary = Color(0xFF182B48)
@@ -542,32 +540,11 @@ private fun CsissBrandMark(
     size: Dp,
     cornerRadius: Dp
 ) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .background(HeaderBadgeBg, RoundedCornerShape(cornerRadius))
-            .border(1.dp, IceBlue.copy(alpha = 0.4f), RoundedCornerShape(cornerRadius)),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(size * 0.5f)) {
-            val c = Offset(this.size.width / 2f, this.size.height / 2f)
-            val r = this.size.minDimension / 2f
-            val diag = r * 0.72f
-            val stroke = 1.9.dp.toPx()
-
-            drawLine(IceBlue, Offset(c.x, c.y - r), Offset(c.x, c.y + r), stroke, StrokeCap.Round)
-            drawLine(IceBlue, Offset(c.x - r, c.y), Offset(c.x + r, c.y), stroke, StrokeCap.Round)
-            drawLine(IceBlue, Offset(c.x - diag, c.y - diag), Offset(c.x + diag, c.y + diag), stroke, StrokeCap.Round)
-            drawLine(IceBlue, Offset(c.x - diag, c.y + diag), Offset(c.x + diag, c.y - diag), stroke, StrokeCap.Round)
-            drawCircle(HeaderDarkNavy, radius = r * 0.28f, center = c)
-            drawCircle(
-                color = HeaderSubtitle,
-                radius = r * 0.28f,
-                center = c,
-                style = Stroke(width = stroke)
-            )
-        }
-    }
+    CsissBrandBadge(
+        size = size,
+        cornerRadius = cornerRadius,
+        showBorder = true
+    )
 }
 
 @Composable

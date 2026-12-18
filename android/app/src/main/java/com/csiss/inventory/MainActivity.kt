@@ -43,6 +43,7 @@ import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.data.SystemAlertRow
 import com.csiss.inventory.ui.auth.CsissAuthGate
+import com.csiss.inventory.ui.components.CsissBrandBadge
 import com.csiss.inventory.ui.components.SupplierClaimIcon
 import com.csiss.inventory.ui.components.FluentuiSystemIconsAlert
 import com.csiss.inventory.ui.components.FluentuiSystemIconsBox
@@ -333,13 +334,22 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
 
-                                        Text(
-                                            text = "CSISS",
+                                        Row(
                                             modifier = Modifier.padding(vertical = 10.dp),
-                                            color = Color(0xFF132945),
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CsissBrandBadge(
+                                                size = 28.dp,
+                                                cornerRadius = 7.dp
+                                            )
+                                            Text(
+                                                text = "CSISS",
+                                                color = Color(0xFF132945),
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -748,22 +758,31 @@ private fun CompactManagementDrawer(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Column(
+            Row(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "CSISS",
-                    color = navy,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
+                CsissBrandBadge(
+                    size = 40.dp,
+                    cornerRadius = 11.dp
                 )
-                Text(
-                    text = if (isSupplier) "Supplier portal" else "Cold storage",
-                    color = slate,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Normal
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "CSISS",
+                        color = navy,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (isSupplier) "Supplier portal" else "Cold storage",
+                        color = slate,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))

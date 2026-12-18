@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Simplified hexagonal CSISS monogram C optimized for 24dp monochrome status bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.83,10.06L20.83,6.9L12,1.8L3.17,6.9L3.17,17.1L12,22.2L20.83,17.1L20.83,13.94L17.48,13.94L17.48,15.16L12,18.32L6.52,15.16L6.52,8.84L12,5.68L17.48,8.84L17.48,10.06Z" />
+    <!-- Centered 6-spoke frost crystal -->
+    <path
+        android:pathData="M12,7.6L12,16.4M8.19,14.2L15.81,9.8M8.19,9.8L15.81,14.2"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="1.45" />
+</vector>
