@@ -112,7 +112,7 @@ fun NotificationScreen(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -133,24 +133,24 @@ fun NotificationScreen(
                 }
 
                 item {
-                    val ready = uiState.isInitialLoadComplete
                     SummaryStatsCard(
                         stats = listOf(
                             SummaryStat(
                                 "OPEN ALERTS",
-                                if (ready) openAlerts.size.toString() else "—",
-                                if (ready && openAlerts.isNotEmpty()) Color(0xFFFFB7C5) else Color.White
+                                openAlerts.size.toString(),
+                                if (openAlerts.isNotEmpty()) Color(0xFFFFB7C5) else Color.White
                             ),
                             SummaryStat(
                                 "STOCK / EXPIRY",
-                                if (ready) stockOpenCount.toString() else "—"
+                                stockOpenCount.toString()
                             ),
                             SummaryStat(
                                 "TEMP BREACH",
-                                if (ready) tempOpenCount.toString() else "—",
-                                if (ready && tempOpenCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
+                                tempOpenCount.toString(),
+                                if (tempOpenCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
                             )
-                        )
+                        ),
+                        showPlaceholders = !uiState.isInitialLoadComplete
                     )
                 }
 

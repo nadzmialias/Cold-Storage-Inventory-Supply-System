@@ -50,8 +50,8 @@ fun ProfileScreen(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
                 text = "ACCOUNT",
-                color = TextMuted,
-                fontSize = 11.sp,
+                color = Color(0xFF506583),
+                fontSize = 10.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 1.sp
             )
@@ -59,7 +59,7 @@ fun ProfileScreen(
             Text(
                 text = "My Profile",
                 color = TextDark,
-                fontSize = 27.sp,
+                fontSize = 26.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }

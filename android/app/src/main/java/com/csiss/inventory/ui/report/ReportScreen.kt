@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -45,6 +46,7 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +96,7 @@ private val ControlShape = RoundedCornerShape(10.dp)
 private val SegmentShape = RoundedCornerShape(8.dp)
 private val TagShape = RoundedCornerShape(6.dp)
 private val TabularDigitsStyle = TextStyle(fontFeatureSettings = "tnum")
+private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
 private val DisplayDateFormat = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -104,11 +107,18 @@ fun ReportScreen(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(uiState.lastExport) {
+        if (uiState.lastExport != null) {
+            listState.animateScrollToItem(1)
+        }
+    }
 
     var selectedTypeName by rememberSaveable { mutableStateOf(ReportType.INVENTORY.dbValue) }
     var selectedFormatName by rememberSaveable { mutableStateOf(ReportFormat.PDF.dbValue) }
-    var startDateIso by rememberSaveable { mutableStateOf(LocalDate.now().minusDays(7).toString()) }
-    var endDateIso by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
+    var startDateIso by rememberSaveable { mutableStateOf(LocalDate.now(MalaysiaZone).minusDays(7).toString()) }
+    var endDateIso by rememberSaveable { mutableStateOf(LocalDate.now(MalaysiaZone).toString()) }
     var useAllTime by rememberSaveable { mutableStateOf(false) }
     var historyFilter by rememberSaveable { mutableStateOf("ALL") }
     var openError by remember { mutableStateOf<String?>(null) }
@@ -142,17 +152,19 @@ fun ReportScreen(
         }
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Analytics & exports",
-                        color = Slate,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        text = "ANALYTICS & EXPORTS",
+                        color = Color(0xFF506583),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
                     )
                     Text(
                         text = "Reports",
@@ -181,7 +193,7 @@ fun ReportScreen(
                             useAllTime = true
                         } else {
                             useAllTime = false
-                            val today = LocalDate.now()
+                            val today = LocalDate.now(MalaysiaZone)
                             startDateIso = today.minusDays(days.toLong()).toString()
                             endDateIso = today.toString()
                         }
@@ -310,7 +322,15 @@ fun ReportScreen(
                 }
             } else {
                 items(filteredHistory, key = { it.reportId }) { record ->
-                    ReportHistoryCard(record = record)
+                    ReportHistoryCard(
+                        record = record,
+                        isReexporting = uiState.reexportingReportId == record.reportId,
+                        reexportEnabled = !uiState.isGenerating,
+                        onReexport = {
+                            openError = null
+                            viewModel.reexportFromHistory(context, record)
+                        }
+                    )
                 }
             }
         }
@@ -711,6 +731,39 @@ private fun ExportSuccessCard(
                 }
             }
 
+            if (!exported.truncationNotice.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SegmentShape,
+                    color = Color(0xFFFEF3C7)
+                ) {
+                    Text(
+                        text = exported.truncationNotice,
+                        color = Color(0xFF92400E),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (!exported.historySaveWarning.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SegmentShape,
+                    color = Color(0xFFFFF1F2),
+                    border = BorderStroke(1.dp, RedAccent.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        text = exported.historySaveWarning,
+                        color = RedDark,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -749,7 +802,12 @@ private fun ExportSuccessCard(
 }
 
 @Composable
-private fun ReportHistoryCard(record: ReportRecord) {
+private fun ReportHistoryCard(
+    record: ReportRecord,
+    isReexporting: Boolean,
+    reexportEnabled: Boolean,
+    onReexport: () -> Unit
+) {
     val type = ReportType.fromDb(record.reportType)
     val format = ReportFormat.fromDb(record.fileFormat)
 
@@ -834,12 +892,56 @@ private fun ReportHistoryCard(record: ReportRecord) {
                 overflow = TextOverflow.Ellipsis
             )
 
-            Text(
-                text = rangeText,
-                style = TabularDigitsStyle,
-                color = Slate,
-                fontSize = 12.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = rangeText,
+                        style = TabularDigitsStyle,
+                        color = Slate,
+                        fontSize = 12.sp
+                    )
+                    record.generatedByName?.takeIf { it.isNotBlank() }?.let { author ->
+                        Text(
+                            text = "Generated by $author",
+                            color = Slate,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onReexport,
+                    enabled = reexportEnabled,
+                    shape = SegmentShape,
+                    border = BorderStroke(1.dp, CardBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 34.dp)
+                ) {
+                    if (isReexporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Navy
+                        )
+                    } else {
+                        Text(
+                            text = "Re-export",
+                            color = Navy,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1038,8 +1140,8 @@ private fun reportFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.col
 private fun formatGeneratedAt(raw: String): String =
     runCatching {
         OffsetDateTime.parse(raw)
-            .atZoneSameInstant(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH))
+            .atZoneSameInstant(MalaysiaZone)
+            .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)) + " MYT"
     }.getOrElse { raw }
 
 private fun openExportedFile(context: Context, exported: ExportedReportFile): Boolean {

@@ -7,6 +7,7 @@ import com.csiss.inventory.data.ReportFormat
 import com.csiss.inventory.data.ReportRecord
 import com.csiss.inventory.data.ReportRepository
 import com.csiss.inventory.data.ReportType
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +21,7 @@ data class ReportUiState(
     val isLoading: Boolean = true,
     val hasLoadedOnce: Boolean = false,
     val isGenerating: Boolean = false,
+    val reexportingReportId: Long? = null,
     val error: String? = null,
     val lastExport: ExportedReportFile? = null
 )
@@ -57,15 +59,37 @@ class ReportViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        error = "Unable to load report history. Check your connection and try again."
+                        error = friendlySupabaseError(
+                            e,
+                            "Unable to load report history. Check your connection and try again."
+                        )
                     )
                 }
             }
         }
+    }
+
+    fun reexportFromHistory(context: Context, record: ReportRecord) {
+        val type = ReportType.fromDb(record.reportType)
+        val format = ReportFormat.fromDb(record.fileFormat)
+        val start = record.startDate?.takeIf { it.isNotBlank() }?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        }
+        val end = record.endDate?.takeIf { it.isNotBlank() }?.let {
+            runCatching { LocalDate.parse(it) }.getOrNull()
+        }
+        generateReport(
+            context = context,
+            type = type,
+            format = format,
+            startDate = start,
+            endDate = end,
+            sourceReportId = record.reportId
+        )
     }
 
     fun generateReport(
@@ -73,7 +97,8 @@ class ReportViewModel(
         type: ReportType,
         format: ReportFormat,
         startDate: LocalDate?,
-        endDate: LocalDate?
+        endDate: LocalDate?,
+        sourceReportId: Long? = null
     ) {
         if (_uiState.value.isGenerating) return
 
@@ -91,7 +116,14 @@ class ReportViewModel(
 
         val appContext = context.applicationContext
         viewModelScope.launch {
-            _uiState.update { it.copy(isGenerating = true, error = null, lastExport = null) }
+            _uiState.update {
+                it.copy(
+                    isGenerating = true,
+                    reexportingReportId = sourceReportId,
+                    error = null,
+                    lastExport = null
+                )
+            }
             try {
                 val reportData = repository.buildReportData(
                     type = type,
@@ -105,6 +137,7 @@ class ReportViewModel(
                     format = format
                 )
 
+                var historyWarning: String? = null
                 val savedRecord = try {
                     repository.saveReportRecord(
                         reportName = reportData.reportName,
@@ -116,6 +149,8 @@ class ReportViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
+                    historyWarning =
+                        "File saved locally, but report history could not be synced to the server."
                     null
                 }
 
@@ -130,17 +165,30 @@ class ReportViewModel(
                         history = updatedHistory,
                         hasLoadedOnce = true,
                         isGenerating = false,
-                        lastExport = exportedFile,
+                        reexportingReportId = null,
+                        lastExport = exportedFile.copy(historySaveWarning = historyWarning),
                         error = null
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: ReportExportStorageException) {
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
-                        error = "Unable to generate report. Please check your connection and try again."
+                        reexportingReportId = null,
+                        error = e.message ?: "Unable to save report file to device storage."
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        reexportingReportId = null,
+                        error = friendlySupabaseError(
+                            e,
+                            "Unable to generate report. Please check your connection and try again."
+                        )
                     )
                 }
             }

@@ -37,6 +37,7 @@ internal fun ProductList(
     onSelect: (Long) -> Unit,
     onRefresh: () -> Unit,
     isRefreshing: Boolean,
+    hasLoadedOnce: Boolean = true,
     showArchived: Boolean,
     onShowArchived: (Boolean) -> Unit
 ) {
@@ -115,6 +116,14 @@ internal fun ProductList(
             }
 
             item {
+                val restockCount = visibleProducts.count { product ->
+                    val status = product.status(today)
+                    status == StockStatus.Low || status == StockStatus.Out
+                }
+                val expiryCount = visibleProducts.count { product ->
+                    val status = product.status(today)
+                    status == StockStatus.Near || status == StockStatus.Expired
+                }
                 SummaryStatsCard(
                     stats = listOf(
                         SummaryStat(
@@ -123,22 +132,16 @@ internal fun ProductList(
                         ),
                         SummaryStat(
                             label = "NEEDS RESTOCK",
-                            value = visibleProducts.count { product ->
-                                val status = product.status(today)
-                                status == StockStatus.Low || status == StockStatus.Out
-                            }.toString(),
-                            valueColor = Color(0xFFFFB7C5)
+                            value = restockCount.toString(),
+                            valueColor = if (restockCount > 0) Color(0xFFFFB7C5) else Color.White
                         ),
                         SummaryStat(
                             label = "EXPIRY ALERTS",
-                            value = visibleProducts.count { product ->
-                                val status = product.status(today)
-                                status == StockStatus.Near || status == StockStatus.Expired
-                            }.toString(),
-                            valueColor = Color(0xFF9BE8CA)
+                            value = expiryCount.toString(),
+                            valueColor = if (expiryCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
                         )
                     ),
-                    showPlaceholders = isRefreshing && products.isEmpty()
+                    showPlaceholders = !hasLoadedOnce
                 )
             }
 

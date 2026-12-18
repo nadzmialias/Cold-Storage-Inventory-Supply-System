@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="csiss_downloads"
+        path="Download/CSISS/" />
+    <external-files-path
+        name="csiss_all_downloads"
+        path="Download/" />
+</paths>

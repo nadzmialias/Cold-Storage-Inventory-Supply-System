@@ -137,6 +137,7 @@ fun InventoryScreen(
                         },
                         onRefresh = { viewModel.refresh() },
                         isRefreshing = uiState.isRefreshing,
+                        hasLoadedOnce = uiState.hasLoadedOnce,
                         showArchived = showArchived,
                         onShowArchived = { showArchived = it }
                     )

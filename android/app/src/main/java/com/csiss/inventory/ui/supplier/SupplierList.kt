@@ -63,8 +63,8 @@ internal fun SupplierList(
                 ) {
                     Text(
                         text = "SUPPLIER CATALOGUE",
-                        color = Color(0xFF718198),
-                        fontSize = 11.sp,
+                        color = Color(0xFF506583),
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp
                     )
@@ -72,7 +72,7 @@ internal fun SupplierList(
                         text = "Supplier",
                         color = Ink,
                         fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -82,8 +82,12 @@ internal fun SupplierList(
             SummaryStatsCard(
                 stats = listOf(
                     SummaryStat("TOTAL SUPPLIERS", totalCount.toString()),
-                    SummaryStat("ACTIVE", activeCount.toString()),
-                    SummaryStat("INACTIVE", inactiveCount.toString())
+                    SummaryStat("ACTIVE", activeCount.toString(), Color(0xFF9BE8CA)),
+                    SummaryStat(
+                        "INACTIVE",
+                        inactiveCount.toString(),
+                        if (inactiveCount > 0) Color(0xFFFFB7C5) else Color.White
+                    )
                 ),
                 showPlaceholders = !hasLoadedData
             )

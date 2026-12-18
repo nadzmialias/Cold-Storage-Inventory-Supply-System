@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -253,34 +256,49 @@ fun ClaimScreen(
             }
         ) {
             LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             text = if (supplierMode) "SUPPLIER PORTAL" else "QUALITY & CLAIMS",
-                            color = Muted,
-                            fontSize = 11.sp,
+                            color = Color(0xFF506583),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 1.sp
                         )
                         Text(
                             text = "Supplier Claims",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 24.sp,
-                            color = Navy
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 26.sp,
+                            color = Ink
                         )
                     }
                 }
 
                 item {
+                    val pendingCount = uiState.pendingCount
+                    val activeCount = uiState.activeCount(supplierMode)
+                    val doneCount = uiState.doneCount(supplierMode)
                     SummaryStatsCard(
                         stats = listOf(
-                            SummaryStat("PENDING", uiState.pendingCount.toString()),
-                            SummaryStat("ACTIVE", uiState.activeCount(supplierMode).toString()),
-                            SummaryStat("DONE", uiState.doneCount(supplierMode).toString())
+                            SummaryStat(
+                                "PENDING",
+                                pendingCount.toString(),
+                                if (pendingCount > 0) Color(0xFFFFB7C5) else Color.White
+                            ),
+                            SummaryStat(
+                                "ACTIVE",
+                                activeCount.toString(),
+                                if (activeCount > 0) Color(0xFFFDE68A) else Color.White
+                            ),
+                            SummaryStat(
+                                "DONE",
+                                doneCount.toString(),
+                                Color(0xFF9BE8CA)
+                            )
                         ),
                         showPlaceholders = !uiState.hasLoaded && !isPreview
                     )
@@ -349,32 +367,14 @@ fun ClaimScreen(
                 }
 
                 item {
-                    PrimaryTabRow(
-                        selectedTabIndex = statuses.indexOf(filterStatus).coerceAtLeast(0),
-                        containerColor = Color.Transparent
-                    ) {
-                        statuses.forEach { s ->
-                            Tab(
-                                selected = filterStatus == s,
-                                onClick = { filterStatus = s },
-                                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                                text = {
-                                    val label = when (s) {
-                                        "PENDING" -> "Pending (${uiState.pendingCount})"
-                                        "ACTIVE" -> "Active (${uiState.activeCount(supplierMode)})"
-                                        "DONE" -> "Done (${uiState.doneCount(supplierMode)})"
-                                        else -> "All"
-                                    }
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            )
-                        }
-                    }
+                    ClaimFilterTabs(
+                        statuses = statuses,
+                        selectedStatus = filterStatus,
+                        pendingCount = uiState.pendingCount,
+                        activeCount = uiState.activeCount(supplierMode),
+                        doneCount = uiState.doneCount(supplierMode),
+                        onSelect = { filterStatus = it }
+                    )
                 }
 
                 if (displayClaims.isEmpty() && !uiState.isLoading && uiState.hasLoaded) {
@@ -589,6 +589,58 @@ fun ClaimScreen(
                 )
             }
         )
+    }
+}
+
+@Composable
+private fun ClaimFilterTabs(
+    statuses: List<String>,
+    selectedStatus: String,
+    pendingCount: Int,
+    activeCount: Int,
+    doneCount: Int,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color.White, RoundedCornerShape(12.dp))
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        statuses.forEach { status ->
+            val selected = selectedStatus == status
+            val label = when (status) {
+                "PENDING" -> "Pending ($pendingCount)"
+                "ACTIVE" -> "Active ($activeCount)"
+                "DONE" -> "Done ($doneCount)"
+                else -> "All"
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) Navy else Color.Transparent)
+                    .selectable(
+                        selected = selected,
+                        role = Role.Tab,
+                        onClick = { onSelect(status) }
+                    )
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    color = if (selected) Color.White else Color(0xFF506583),
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

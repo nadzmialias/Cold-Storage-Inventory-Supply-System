@@ -165,8 +165,8 @@ fun TemperatureScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "TEMPERATURE MONITORING",
-                        color = TextMuted,
-                        fontSize = 11.sp,
+                        color = Color(0xFF506583),
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 1.sp
                     )

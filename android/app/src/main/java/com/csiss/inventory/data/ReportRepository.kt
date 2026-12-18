@@ -2,6 +2,7 @@ package com.csiss.inventory.data
 
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -89,6 +94,7 @@ data class ReportRecord(
     @SerialName("end_date") val endDate: String? = null,
     @SerialName("file_format") val fileFormat: String,
     @SerialName("generated_by") val generatedBy: String,
+    @SerialName("generated_by_name") val generatedByName: String? = null,
     @SerialName("generated_at") val generatedAt: String
 )
 
@@ -162,6 +168,22 @@ private data class ReportTempLogRow(
     @SerialName("recorded_at") val recordedAt: String
 )
 
+@Serializable
+private data class TemperatureReportSummary(
+    @SerialName("total_readings") val totalReadings: Long = 0,
+    @SerialName("avg_temp") val avgTemp: Double? = null,
+    @SerialName("min_temp") val minTemp: Double? = null,
+    @SerialName("max_temp") val maxTemp: Double? = null,
+    @SerialName("abnormal_count") val abnormalCount: Long = 0
+)
+
+@Serializable
+private data class StockMovementReportSummary(
+    @SerialName("total_movements") val totalMovements: Long = 0,
+    @SerialName("in_count") val inCount: Long = 0,
+    @SerialName("out_count") val outCount: Long = 0
+)
+
 data class GeneratedReportData(
     val reportName: String,
     val type: ReportType,
@@ -170,10 +192,18 @@ data class GeneratedReportData(
     val summaryMetrics: List<Pair<String, String>>,
     val headers: List<String>,
     val columnWeights: List<Float>,
-    val rows: List<List<String>>
+    val rows: List<List<String>>,
+    val truncationNotice: String? = null
 )
 
 class ReportRepository {
+
+    companion object {
+        private const val PAGE_SIZE = 1000
+        private const val EXPORT_DETAIL_ROW_CAP = 2000
+        private const val CATALOG_ROW_CAP = 10000
+        private val MalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
+    }
 
     private val client
         get() = SupabaseClientProvider.client
@@ -182,17 +212,17 @@ class ReportRepository {
         DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Locale.ENGLISH)
     private val displayDateFormatter =
         DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+    private val rowTimeFormatter =
+        DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)
 
-    suspend fun loadReportHistory(): List<ReportRecord> = withContext(Dispatchers.IO) {
-        client.from("reports")
-            .select(
-                columns = Columns.raw(
-                    "report_id,report_name,report_type,start_date,end_date,file_format,generated_by,generated_at"
-                )
-            ) {
-                order(column = "generated_at", order = Order.DESCENDING)
-                limit(100)
-            }
+    suspend fun loadReportHistory(limit: Int = 100): List<ReportRecord> = withContext(Dispatchers.IO) {
+        client.postgrest
+            .rpc(
+                "reports_list_history",
+                buildJsonObject {
+                    put("p_limit", JsonPrimitive(limit))
+                }
+            )
             .decodeList<ReportRecord>()
     }
 
@@ -201,8 +231,8 @@ class ReportRepository {
         startDate: LocalDate?,
         endDate: LocalDate?
     ): GeneratedReportData = withContext(Dispatchers.IO) {
-        val now = OffsetDateTime.now(ZoneId.systemDefault())
-        val generatedAtLabel = now.format(displayTimeFormatter)
+        val now = OffsetDateTime.now(MalaysiaZone)
+        val generatedAtLabel = "${now.format(displayTimeFormatter)} MYT"
         val dateRangeLabel = if (startDate != null && endDate != null) {
             "${startDate.format(displayDateFormatter)} – ${endDate.format(displayDateFormatter)}"
         } else {
@@ -243,7 +273,7 @@ class ReportRepository {
             generatedBy = userId
         )
 
-        client.from("reports")
+        val inserted = client.from("reports")
             .insert(payload) {
                 select(
                     columns = Columns.raw(
@@ -252,6 +282,28 @@ class ReportRepository {
                 )
             }
             .decodeSingle<ReportRecord>()
+
+        // Resolve author display name cleanly via history RPC if available
+        runCatching {
+            loadReportHistory(limit = 5).firstOrNull { it.reportId == inserted.reportId }
+        }.getOrNull() ?: inserted
+    }
+
+    private suspend fun <T> fetchPaged(
+        maxRows: Int,
+        fetchPage: suspend (from: Long, to: Long) -> List<T>
+    ): List<T> {
+        val results = mutableListOf<T>()
+        var offset = 0L
+        while (results.size < maxRows) {
+            val remaining = maxRows - results.size
+            val chunk = minOf(PAGE_SIZE, remaining)
+            val batch = fetchPage(offset, offset + chunk - 1L)
+            results.addAll(batch)
+            if (batch.size < chunk) break
+            offset += batch.size
+        }
+        return results
     }
 
     private suspend fun buildInventoryReport(
@@ -260,18 +312,27 @@ class ReportRepository {
         generatedAtLabel: String
     ): GeneratedReportData = coroutineScope {
         val productsDeferred = async {
-            client.from("products")
-                .select(
-                    Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active")
-                ) {
-                    order("product_name", Order.ASCENDING)
-                }
-                .decodeList<ReportProductRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("products")
+                    .select(
+                        Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active")
+                    ) {
+                        order("product_name", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportProductRow>()
+            }
         }
         val batchesDeferred = async {
-            client.from("inventory_batches")
-                .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date"))
-                .decodeList<ReportBatchRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("inventory_batches")
+                    .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
+                        filter { gt("quantity_remaining", 0) }
+                        order("batch_id", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportBatchRow>()
+            }
         }
 
         val products = productsDeferred.await().filter { it.isActive }
@@ -327,53 +388,83 @@ class ReportRepository {
         startDate: LocalDate?,
         endDate: LocalDate?
     ): GeneratedReportData = coroutineScope {
-        val zone = ZoneId.systemDefault()
-        val startIso = startDate?.atStartOfDay(zone)?.toOffsetDateTime()?.toString()
-        val endIso = endDate?.plusDays(1)?.atStartOfDay(zone)?.minusSeconds(1)?.toOffsetDateTime()?.toString()
+        val startIso = startDate?.atStartOfDay(MalaysiaZone)?.toOffsetDateTime()?.toString()
+        val endExclusiveIso = endDate?.plusDays(1)?.atStartOfDay(MalaysiaZone)?.toOffsetDateTime()?.toString()
+
+        val summaryDeferred = async {
+            client.postgrest
+                .rpc(
+                    "reports_stock_movement_summary",
+                    buildJsonObject {
+                        put("p_start_at", startIso?.let { JsonPrimitive(it) } ?: JsonNull)
+                        put("p_end_at", endExclusiveIso?.let { JsonPrimitive(it) } ?: JsonNull)
+                    }
+                )
+                .decodeAs<StockMovementReportSummary>()
+        }
 
         val movementsDeferred = async {
-            client.from("stock_transactions")
-                .select(
-                    Columns.raw("movement_id,batch_id,transaction_type,reason,quantity,reference_code,recorded_at")
-                ) {
-                    filter {
-                        if (startIso != null) gte("recorded_at", startIso)
-                        if (endIso != null) lte("recorded_at", endIso)
+            fetchPaged(EXPORT_DETAIL_ROW_CAP) { from, to ->
+                client.from("stock_transactions")
+                    .select(
+                        Columns.raw("movement_id,batch_id,transaction_type,reason,quantity,reference_code,recorded_at")
+                    ) {
+                        filter {
+                            if (startIso != null) gte("recorded_at", startIso)
+                            if (endExclusiveIso != null) lt("recorded_at", endExclusiveIso)
+                        }
+                        order("recorded_at", Order.DESCENDING)
+                        order("movement_id", Order.DESCENDING)
+                        range(from, to)
                     }
-                    order("recorded_at", Order.DESCENDING)
-                    limit(500)
-                }
-                .decodeList<ReportMovementRow>()
+                    .decodeList<ReportMovementRow>()
+            }
         }
         val batchesDeferred = async {
-            client.from("inventory_batches")
-                .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date"))
-                .decodeList<ReportBatchRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("inventory_batches")
+                    .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
+                        order("batch_id", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportBatchRow>()
+            }
         }
         val productsDeferred = async {
-            client.from("products")
-                .select(Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active"))
-                .decodeList<ReportProductRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("products")
+                    .select(Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active")) {
+                        order("product_id", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportProductRow>()
+            }
         }
 
+        val summary = summaryDeferred.await()
         val movements = movementsDeferred.await()
         val batchMap = batchesDeferred.await().associateBy { it.batchId }
         val productMap = productsDeferred.await().associateBy { it.productId }
 
-        val inCount = movements.count { it.transactionType.equals("IN", ignoreCase = true) }
-        val outCount = movements.size - inCount
-
         val rows = movements.map { m ->
             val batch = batchMap[m.batchId]
             val product = batch?.let { productMap[it.productId] }
+            val qtyUnit = product?.unit?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
             listOf(
                 formatTimestamp(m.recordedAt),
                 m.transactionType,
                 product?.productName ?: "Batch #${m.batchId}",
                 batch?.batchCode ?: "#${m.batchId}",
-                formatQty(m.quantity),
+                "${formatQty(m.quantity)}$qtyUnit",
+                m.referenceCode.orEmpty().trim().ifBlank { "—" },
                 m.reason.replace('_', ' ').ifBlank { "—" }
             )
+        }
+
+        val truncationNotice = if (summary.totalMovements > movements.size) {
+            "Showing latest ${movements.size} of ${summary.totalMovements} movements. Summary metrics cover all ${summary.totalMovements} records."
+        } else {
+            null
         }
 
         GeneratedReportData(
@@ -382,13 +473,14 @@ class ReportRepository {
             dateRangeLabel = dateRangeLabel,
             generatedAtLabel = generatedAtLabel,
             summaryMetrics = listOf(
-                "Total Movements" to movements.size.toString(),
-                "Stock In" to inCount.toString(),
-                "Stock Out" to outCount.toString()
+                "Total Movements" to summary.totalMovements.toString(),
+                "Stock In" to summary.inCount.toString(),
+                "Stock Out" to summary.outCount.toString()
             ),
-            headers = listOf("Date", "Type", "Product", "Batch", "Qty", "Reason"),
-            columnWeights = listOf(1.6f, 0.7f, 1.9f, 1.3f, 0.9f, 1.6f),
-            rows = rows
+            headers = listOf("Date", "Type", "Product", "Batch", "Qty", "Reference", "Reason"),
+            columnWeights = listOf(1.35f, 0.55f, 1.6f, 1.15f, 0.8f, 1.15f, 1.3f),
+            rows = rows,
+            truncationNotice = truncationNotice
         )
     }
 
@@ -398,17 +490,26 @@ class ReportRepository {
         generatedAtLabel: String
     ): GeneratedReportData = coroutineScope {
         val batchesDeferred = async {
-            client.from("inventory_batches")
-                .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
-                    filter { gt("quantity_remaining", 0) }
-                    order("expiry_date", Order.ASCENDING)
-                }
-                .decodeList<ReportBatchRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("inventory_batches")
+                    .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
+                        filter { gt("quantity_remaining", 0) }
+                        order("expiry_date", Order.ASCENDING)
+                        order("batch_id", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportBatchRow>()
+            }
         }
         val productsDeferred = async {
-            client.from("products")
-                .select(Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active"))
-                .decodeList<ReportProductRow>()
+            fetchPaged(CATALOG_ROW_CAP) { from, to ->
+                client.from("products")
+                    .select(Columns.raw("product_id,product_code,product_name,category,unit,min_stock_level,is_active")) {
+                        order("product_id", Order.ASCENDING)
+                        range(from, to)
+                    }
+                    .decodeList<ReportProductRow>()
+            }
         }
         val storagesDeferred = async {
             client.from("storage_areas")
@@ -419,7 +520,7 @@ class ReportRepository {
         val batches = batchesDeferred.await()
         val productMap = productsDeferred.await().associateBy { it.productId }
         val storageMap = storagesDeferred.await().associateBy { it.storageId }
-        val today = LocalDate.now()
+        val today = LocalDate.now(MalaysiaZone)
 
         var expiredCount = 0
         var nearCount = 0
@@ -469,11 +570,14 @@ class ReportRepository {
         dateRangeLabel: String,
         generatedAtLabel: String
     ): GeneratedReportData {
-        val suppliers = client.from("suppliers")
-            .select(Columns.raw("supplier_id,supplier_name,contact_person,phone,email,is_active")) {
-                order("supplier_name", Order.ASCENDING)
-            }
-            .decodeList<ReportSupplierRow>()
+        val suppliers = fetchPaged(CATALOG_ROW_CAP) { from, to ->
+            client.from("suppliers")
+                .select(Columns.raw("supplier_id,supplier_name,contact_person,phone,email,is_active")) {
+                    order("supplier_name", Order.ASCENDING)
+                    range(from, to)
+                }
+                .decodeList<ReportSupplierRow>()
+        }
 
         val activeCount = suppliers.count { it.isActive }
         val inactiveCount = suppliers.size - activeCount
@@ -511,9 +615,20 @@ class ReportRepository {
         startDate: LocalDate?,
         endDate: LocalDate?
     ): GeneratedReportData = coroutineScope {
-        val zone = ZoneId.systemDefault()
-        val startIso = startDate?.atStartOfDay(zone)?.toOffsetDateTime()?.toString()
-        val endIso = endDate?.plusDays(1)?.atStartOfDay(zone)?.minusSeconds(1)?.toOffsetDateTime()?.toString()
+        val startIso = startDate?.atStartOfDay(MalaysiaZone)?.toOffsetDateTime()?.toString()
+        val endExclusiveIso = endDate?.plusDays(1)?.atStartOfDay(MalaysiaZone)?.toOffsetDateTime()?.toString()
+
+        val summaryDeferred = async {
+            client.postgrest
+                .rpc(
+                    "reports_temperature_summary",
+                    buildJsonObject {
+                        put("p_start_at", startIso?.let { JsonPrimitive(it) } ?: JsonNull)
+                        put("p_end_at", endExclusiveIso?.let { JsonPrimitive(it) } ?: JsonNull)
+                    }
+                )
+                .decodeAs<TemperatureReportSummary>()
+        }
 
         val storagesDeferred = async {
             client.from("storage_areas")
@@ -521,27 +636,33 @@ class ReportRepository {
                 .decodeList<ReportStorageRow>()
         }
         val logsDeferred = async {
-            client.from("temperature_logs")
-                .select(
-                    Columns.raw("log_id,storage_id,temperature,min_limit_at_reading,max_limit_at_reading,recorded_at")
-                ) {
-                    filter {
-                        if (startIso != null) gte("recorded_at", startIso)
-                        if (endIso != null) lte("recorded_at", endIso)
+            fetchPaged(EXPORT_DETAIL_ROW_CAP) { from, to ->
+                client.from("temperature_logs")
+                    .select(
+                        Columns.raw("log_id,storage_id,temperature,min_limit_at_reading,max_limit_at_reading,recorded_at")
+                    ) {
+                        filter {
+                            if (startIso != null) gte("recorded_at", startIso)
+                            if (endExclusiveIso != null) lt("recorded_at", endExclusiveIso)
+                        }
+                        order("recorded_at", Order.DESCENDING)
+                        order("log_id", Order.DESCENDING)
+                        range(from, to)
                     }
-                    order("recorded_at", Order.DESCENDING)
-                    limit(500)
-                }
-                .decodeList<ReportTempLogRow>()
+                    .decodeList<ReportTempLogRow>()
+            }
         }
 
+        val summary = summaryDeferred.await()
         val storageMap = storagesDeferred.await().associateBy { it.storageId }
         val logs = logsDeferred.await()
 
-        val avgTemp = if (logs.isNotEmpty()) {
-            String.format(Locale.US, "%.1f°C", logs.map { it.temperature }.average())
-        } else "—"
-        val abnormalCount = logs.count { it.temperature < it.minLimit || it.temperature > it.maxLimit }
+        val avgTemp = summary.avgTemp?.let { String.format(Locale.US, "%.1f°C", it) } ?: "—"
+        val minMaxLabel = if (summary.minTemp != null && summary.maxTemp != null) {
+            String.format(Locale.US, "%.1f°C / %.1f°C", summary.minTemp, summary.maxTemp)
+        } else {
+            "—"
+        }
 
         val rows = logs.map { log ->
             val abnormal = log.temperature < log.minLimit || log.temperature > log.maxLimit
@@ -555,19 +676,27 @@ class ReportRepository {
             )
         }
 
+        val truncationNotice = if (summary.totalReadings > logs.size) {
+            "Showing latest ${logs.size} of ${summary.totalReadings} readings. Summary metrics reflect all ${summary.totalReadings} readings."
+        } else {
+            null
+        }
+
         GeneratedReportData(
             reportName = reportName,
             type = ReportType.TEMPERATURE,
             dateRangeLabel = dateRangeLabel,
             generatedAtLabel = generatedAtLabel,
             summaryMetrics = listOf(
-                "Readings Included" to logs.size.toString(),
+                "Total Readings" to summary.totalReadings.toString(),
                 "Average Temp" to avgTemp,
-                "Out of Range" to abnormalCount.toString()
+                "Min / Max" to minMaxLabel,
+                "Out of Range" to summary.abnormalCount.toString()
             ),
-            headers = listOf("Recorded At", "Storage Zone", "Temp", "Allowed Range", "Status"),
+            headers = listOf("Recorded At (MYT)", "Storage Zone", "Temp", "Allowed Range", "Status"),
             columnWeights = listOf(1.9f, 1.8f, 1.0f, 1.7f, 1.1f),
-            rows = rows
+            rows = rows,
+            truncationNotice = truncationNotice
         )
     }
 
@@ -592,7 +721,11 @@ class ReportRepository {
     private fun formatTimestamp(raw: String): String =
         runCatching {
             OffsetDateTime.parse(raw)
-                .atZoneSameInstant(ZoneId.systemDefault())
-                .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH))
+                .atZoneSameInstant(MalaysiaZone)
+                .format(rowTimeFormatter)
+        }.recoverCatching {
+            Instant.parse(raw)
+                .atZone(MalaysiaZone)
+                .format(rowTimeFormatter)
         }.getOrElse { raw }
 }

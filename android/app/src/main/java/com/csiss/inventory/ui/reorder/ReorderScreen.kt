@@ -286,8 +286,8 @@ fun ReorderScreen(
                     ) {
                         Text(
                             text = if (supplierView) "SUPPLIER PORTAL" else "PURCHASING",
-                            color = Muted,
-                            fontSize = 11.sp,
+                            color = Color(0xFF506583),
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 1.sp
                         )
