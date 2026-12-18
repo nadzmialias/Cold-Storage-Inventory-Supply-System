@@ -92,13 +92,13 @@ fun ReorderScreen(
     val isPreview = LocalInspectionMode.current
     val uiState by viewModel.uiState.collectAsState()
 
+    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
+
     LaunchedEffect(isPreview) {
         if (!isPreview) {
-            viewModel.loadIfNeeded()
+            viewModel.refreshOnScreenOpen(selectedReorderId = selectedId)
         }
     }
-
-    var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var showProducts by rememberSaveable(isSupplierRole) { mutableStateOf(!isSupplierRole) }
     var productSearch by rememberSaveable { mutableStateOf("") }
     var initialProductId by rememberSaveable { mutableStateOf<Long?>(null) }

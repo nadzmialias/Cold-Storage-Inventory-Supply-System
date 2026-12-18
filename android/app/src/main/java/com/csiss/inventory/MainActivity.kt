@@ -1,6 +1,7 @@
 package com.csiss.inventory
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -33,15 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.ui.claims.ClaimScreen
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.csiss.inventory.data.AlertRepository
 import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
-import com.csiss.inventory.data.SystemAlertRow
 import com.csiss.inventory.ui.auth.CsissAuthGate
 import com.csiss.inventory.ui.components.CsissBrandBadge
 import com.csiss.inventory.ui.components.SupplierClaimIcon
@@ -56,6 +56,7 @@ import com.csiss.inventory.ui.components.MaterialIconsInventory
 import com.csiss.inventory.ui.components.VscodeCodiconsGraphLine
 import com.csiss.inventory.ui.inventory.InventoryScreen
 import com.csiss.inventory.ui.notification.AlertNotificationHelper
+import com.csiss.inventory.ui.notification.AlertViewModel
 import com.csiss.inventory.ui.notification.NotificationScreen
 import com.csiss.inventory.ui.profile.ProfileScreen
 import com.csiss.inventory.ui.reorder.ReorderScreen
@@ -85,8 +86,11 @@ sealed class Screen(val route: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingRouteFromIntent by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingRouteFromIntent = intent?.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
         enableEdgeToEdge()
         WindowCompat.getInsetsController(
             window,
@@ -102,7 +106,8 @@ class MainActivity : ComponentActivity() {
 
                 CsissAuthGate { currentUser, userEmail, onLogout ->
                     val context = LocalContext.current
-                    val alertRepository = remember { AlertRepository() }
+                    val alertViewModel: AlertViewModel = viewModel()
+                    val alertUiState by alertViewModel.uiState.collectAsState()
                     val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
 
                     val isSupplier = currentUser.role == "SUPPLIER"
@@ -171,14 +176,14 @@ class MainActivity : ComponentActivity() {
 
                     val handleLogout: () -> Unit = {
                         lastRoute = Screen.Stock.route
+                        alertViewModel.clearSession()
+                        AlertNotificationHelper.reset(context)
                         onLogout()
                     }
 
                     var alertsFilter by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
-                    var openAlerts by remember(currentUser.userId) {
-                        mutableStateOf<List<SystemAlertRow>>(emptyList())
-                    }
-                    var openAlertCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
+                    val openAlerts = alertUiState.activeAlerts
+                    val openAlertCount = alertUiState.openCount
                     var pendingClaimCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
                     var showStartupAlertPopup by rememberSaveable(currentUser.userId) { mutableStateOf(false) }
                     var hasShownPopupForSession by rememberSaveable(currentUser.userId) {
@@ -193,7 +198,14 @@ class MainActivity : ComponentActivity() {
                     // Request Android 13+ notification permission for system pop-up banners
                     val permissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestPermission()
-                    ) { _ -> }
+                    ) { granted ->
+                        if (granted && !isSupplier) {
+                            val activeNow = alertViewModel.uiState.value.activeAlerts
+                            if (activeNow.isNotEmpty()) {
+                                AlertNotificationHelper.showSystemPopupIfNeeded(context, activeNow)
+                            }
+                        }
+                    }
 
                     LaunchedEffect(currentUser.userId, isSupplier) {
                         if (!isSupplier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -201,13 +213,22 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Run startup sync once per signed-in session (not on every tab tap).
-                    // Live badge updates continue via NotificationScreen & ClaimScreen callbacks.
+                    // Handle deep-link navigation when tapping a CSISS system notification.
+                    LaunchedEffect(pendingRouteFromIntent, allowedRoutes) {
+                        val target = pendingRouteFromIntent ?: return@LaunchedEffect
+                        pendingRouteFromIntent = null
+                        if (target == AlertNotificationHelper.ROUTE_ALERTS && Screen.Alerts.route in allowedRoutes) {
+                            alertsFilter = 0
+                            navigateTopLevel(Screen.Alerts.route)
+                        }
+                    }
+
+                    // Run startup sync once per signed-in session (shared with NotificationScreen via AlertViewModel).
                     LaunchedEffect(currentUser.userId, currentUser.role) {
+                        alertViewModel.bindSession(currentUser.userId, isSupplier)
                         if (isSupplier) {
-                            openAlerts = emptyList()
-                            openAlertCount = 0
                             showStartupAlertPopup = false
+                            AlertNotificationHelper.reset(context)
                             withContext(Dispatchers.IO) {
                                 runCatching {
                                     claimRepository.claims().count { it.status == "PENDING" }
@@ -217,25 +238,18 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            return@LaunchedEffect
+                        } else {
+                            pendingClaimCount = 0
                         }
-                        pendingClaimCount = 0
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                val allAlerts = alertRepository.loadAndSyncAlerts()
-                                val activeList = allAlerts.filter { !it.isResolved }
-                                withContext(Dispatchers.Main) {
-                                    openAlerts = activeList
-                                    openAlertCount = activeList.size
+                    }
 
-                                    if (activeList.isNotEmpty()) {
-                                        AlertNotificationHelper.showSystemPopupIfNeeded(context, activeList)
-                                        if (!hasShownPopupForSession) {
-                                            showStartupAlertPopup = true
-                                            hasShownPopupForSession = true
-                                        }
-                                    }
-                                }
+                    // Sync system notification shade & once-per-session startup popup whenever loaded alerts update.
+                    LaunchedEffect(alertUiState.isInitialLoadComplete, openAlerts, isSupplier) {
+                        if (!isSupplier && alertUiState.isInitialLoadComplete) {
+                            AlertNotificationHelper.showSystemPopupIfNeeded(context, openAlerts)
+                            if (openAlerts.isNotEmpty() && !hasShownPopupForSession) {
+                                showStartupAlertPopup = true
+                                hasShownPopupForSession = true
                             }
                         }
                     }
@@ -510,9 +524,7 @@ class MainActivity : ComponentActivity() {
                                         NotificationScreen(
                                             initialFilter = alertsFilter,
                                             userRole = currentUser.role,
-                                            onOpenCountChanged = { newCount ->
-                                                openAlertCount = newCount
-                                            }
+                                            alertViewModel = alertViewModel
                                         )
                                     }
                                 }
@@ -688,6 +700,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingRouteFromIntent = intent.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
     }
 }
 

@@ -79,6 +79,12 @@ class ReorderViewModel : ViewModel() {
         }
     }
 
+    fun refreshOnScreenOpen(selectedReorderId: Long? = null) {
+        if (_uiState.value.isSubmitting || refreshJob?.isActive == true) return
+        initialLoadTriggered = true
+        reload(selectedReorderId = selectedReorderId)
+    }
+
     fun reload(selectedReorderId: Long? = null) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {

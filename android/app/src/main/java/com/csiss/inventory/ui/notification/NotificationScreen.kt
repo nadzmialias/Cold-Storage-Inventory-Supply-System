@@ -1,5 +1,6 @@
 package com.csiss.inventory.ui.notification
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,21 +10,23 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.csiss.inventory.data.AlertRepository
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.SystemAlertRow
+import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -34,6 +37,9 @@ private val Navy = Color(0xFF132945)
 private val Ink = Color(0xFF182B48)
 private val Muted = Color(0xFF506583)
 private val Background = Color(0xFFF1F6FB)
+private val ErrorBg = Color(0xFFFDECEF)
+private val ErrorBorder = Color(0xFFF7B8C0)
+private val ErrorText = Color(0xFFB42332)
 private val CardShape = RoundedCornerShape(20.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
 private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
@@ -44,59 +50,40 @@ private val TimeFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", Local
 fun NotificationScreen(
     initialFilter: Int = 0,
     userRole: String = "STAFF",
-    onOpenCountChanged: (Int) -> Unit = {},
+    alertViewModel: AlertViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
-    val repository = remember { AlertRepository() }
-    val scope = rememberCoroutineScope()
-
-    var alerts by remember { mutableStateOf<List<SystemAlertRow>>(emptyList()) }
-    var selectedTab by remember(initialFilter) { mutableIntStateOf(initialFilter) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    suspend fun reload() {
-        val loaded = repository.loadAndSyncAlerts()
-        alerts = loaded
-        onOpenCountChanged(loaded.count { !it.isResolved })
+    val isPreview = LocalInspectionMode.current
+    val uiState by alertViewModel.uiState.collectAsState()
+    var selectedTab by rememberSaveable { mutableIntStateOf(initialFilter) }
+    LaunchedEffect(initialFilter) {
+        selectedTab = initialFilter
     }
-
-    fun runTask(work: suspend () -> Unit) {
-        if (busy) return
-        busy = true
-        error = null
-        scope.launch {
-            try {
-                work()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                error = failure.message
-                    ?.substringBefore("URL:")
-                    ?.trim()
-                    ?.take(200)
-                    ?: "Couldn't update notifications."
-            } finally {
-                busy = false
-            }
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            alertViewModel.refreshOnScreenOpen()
         }
     }
 
-    LaunchedEffect(Unit) {
-        runTask { reload() }
-    }
+    val pullToRefreshState = rememberPullToRefreshState()
+    val showRefreshIndicator =
+        uiState.isRefreshing || (uiState.isInitialLoading && !uiState.isInitialLoadComplete)
+    val canManage = userRole == "ADMIN" || userRole == "STAFF"
 
-    val openAlerts = alerts.filter { !it.isResolved }
-    val unacknowledgedCount = openAlerts.count { !it.isAcknowledged }
-    val stockOpenCount = openAlerts.count { it.isStockRelated }
-    val tempOpenCount = openAlerts.count { it.isTempRelated }
-    val resolvedCount = alerts.count { it.isResolved }
+    val alerts = uiState.alerts
+    val openAlerts = remember(alerts) { alerts.filter { !it.isResolved } }
+    val unacknowledgedCount = remember(openAlerts) { openAlerts.count { it.isOpen } }
+    val stockOpenCount = remember(openAlerts) { openAlerts.count { it.isStockRelated } }
+    val tempOpenCount = remember(openAlerts) { openAlerts.count { it.isTempRelated } }
+    val resolvedCount = remember(alerts) { alerts.count { it.isResolved } }
 
-    val visibleAlerts = when (selectedTab) {
-        1 -> openAlerts.filter { it.isStockRelated }
-        2 -> openAlerts.filter { it.isTempRelated }
-        3 -> alerts.filter { it.isResolved }
-        else -> openAlerts
+    val visibleAlerts = remember(alerts, openAlerts, selectedTab) {
+        when (selectedTab) {
+            1 -> openAlerts.filter { it.isStockRelated }
+            2 -> openAlerts.filter { it.isTempRelated }
+            3 -> alerts.filter { it.isResolved }
+            else -> openAlerts
+        }
     }
 
     MaterialTheme(
@@ -108,15 +95,22 @@ fun NotificationScreen(
         )
     ) {
         PullToRefreshBox(
-            isRefreshing = busy,
-            onRefresh = { runTask { reload() } },
-            modifier = modifier.fillMaxSize(),
-            indicator = {}
+            isRefreshing = showRefreshIndicator,
+            onRefresh = { alertViewModel.refresh() },
+            state = pullToRefreshState,
+            modifier = modifier
+                .fillMaxSize()
+                .background(Background),
+            indicator = {
+                CsissLightRefreshIndicator(
+                    state = pullToRefreshState,
+                    isRefreshing = showRefreshIndicator,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            }
         ) {
             LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Background),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -138,36 +132,46 @@ fun NotificationScreen(
                     }
                 }
 
-                if (busy) {
-                    item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                }
-
-                error?.let { msg ->
-                    item {
-                        Text(
-                            text = msg,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 13.sp
-                        )
-                    }
-                }
-
                 item {
+                    val ready = uiState.isInitialLoadComplete
                     SummaryStatsCard(
                         stats = listOf(
                             SummaryStat(
                                 "OPEN ALERTS",
-                                openAlerts.size.toString(),
-                                if (openAlerts.isNotEmpty()) Color(0xFFFFB7C5) else Color.White
+                                if (ready) openAlerts.size.toString() else "—",
+                                if (ready && openAlerts.isNotEmpty()) Color(0xFFFFB7C5) else Color.White
                             ),
-                            SummaryStat("STOCK / EXPIRY", stockOpenCount.toString()),
+                            SummaryStat(
+                                "STOCK / EXPIRY",
+                                if (ready) stockOpenCount.toString() else "—"
+                            ),
                             SummaryStat(
                                 "TEMP BREACH",
-                                tempOpenCount.toString(),
-                                if (tempOpenCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
+                                if (ready) tempOpenCount.toString() else "—",
+                                if (ready && tempOpenCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
                             )
                         )
                     )
+                }
+
+                uiState.loadError?.let { msg ->
+                    item {
+                        AlertErrorBanner(
+                            message = msg,
+                            actionLabel = "Retry",
+                            onAction = { alertViewModel.retry() }
+                        )
+                    }
+                }
+
+                uiState.actionError?.let { msg ->
+                    item {
+                        AlertErrorBanner(
+                            message = msg,
+                            actionLabel = "Dismiss",
+                            onAction = { alertViewModel.clearActionError() }
+                        )
+                    }
                 }
 
                 item {
@@ -181,31 +185,38 @@ fun NotificationScreen(
                     )
                 }
 
-                if (selectedTab == 0 && unacknowledgedCount > 1) {
+                if (canManage && selectedTab == 0 && unacknowledgedCount > 1) {
                     item {
                         OutlinedButton(
-                            onClick = {
-                                runTask {
-                                    openAlerts.filter { !it.isAcknowledged }.forEach {
-                                        repository.acknowledgeAlert(it.alertId)
-                                    }
-                                    reload()
-                                }
-                            },
-                            enabled = !busy,
+                            onClick = { alertViewModel.acknowledgeAll() },
+                            enabled = !uiState.isActionInFlight && !uiState.isRefreshing,
                             shape = FieldShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Acknowledge All ($unacknowledgedCount)",
-                                color = Navy,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (uiState.isAcknowledgingAll) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Navy
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Acknowledging...",
+                                    color = Navy,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = "Acknowledge All ($unacknowledgedCount)",
+                                    color = Navy,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
 
-                if (visibleAlerts.isEmpty() && !busy) {
+                if (visibleAlerts.isEmpty() && uiState.isInitialLoadComplete && uiState.loadError == null) {
                     item {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -227,24 +238,53 @@ fun NotificationScreen(
                 }
 
                 items(visibleAlerts, key = { it.alertId }) { alert ->
+                    val isCardUpdating = uiState.activeActionAlertId == alert.alertId
                     AlertCard(
                         alert = alert,
-                        enabled = !busy,
-                        canResolve = userRole == "ADMIN" || userRole == "STAFF",
-                        onAcknowledge = {
-                            runTask {
-                                repository.acknowledgeAlert(alert.alertId)
-                                reload()
-                            }
-                        },
-                        onResolve = {
-                            runTask {
-                                repository.resolveAlert(alert.alertId, alert.acknowledgedAt)
-                                reload()
-                            }
-                        }
+                        enabled = !uiState.isActionInFlight && !uiState.isRefreshing,
+                        updatingAction = if (isCardUpdating) uiState.activeActionType else null,
+                        canManage = canManage,
+                        onAcknowledge = { alertViewModel.acknowledgeAlert(alert.alertId) },
+                        onResolve = { alertViewModel.resolveAlert(alert.alertId) }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlertErrorBanner(
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = ErrorBg,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, ErrorBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = message,
+                color = ErrorText,
+                fontSize = 13.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onAction) {
+                Text(
+                    text = actionLabel,
+                    color = Navy,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }
@@ -304,7 +344,8 @@ private fun AlertCategoryTabs(
 private fun AlertCard(
     alert: SystemAlertRow,
     enabled: Boolean,
-    canResolve: Boolean,
+    updatingAction: String?,
+    canManage: Boolean,
     onAcknowledge: () -> Unit,
     onResolve: () -> Unit
 ) {
@@ -369,35 +410,108 @@ private fun AlertCard(
                 fontSize = 13.sp
             )
 
-            Text(
-                text = "Triggered: ${formatAlertTime(alert.createdAt)}",
-                color = Muted,
-                fontSize = 11.sp
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Triggered: ${formatAlertTime(alert.createdAt)}",
+                    color = Muted,
+                    fontSize = 11.sp
+                )
+                alert.acknowledgedAt?.takeIf { it.isNotBlank() }?.let { ackAt ->
+                    Text(
+                        text = "Acknowledged: ${formatAlertTime(ackAt)}",
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+                alert.resolvedAt?.takeIf { it.isNotBlank() }?.let { resAt ->
+                    Text(
+                        text = "Resolved: ${formatAlertTime(resAt)}",
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
 
-            if (!alert.isResolved) {
+            if (canManage && !alert.isResolved) {
+                if (alert.requiresAckBeforeResolve) {
+                    Text(
+                        text = "Acknowledge this temperature breach first before marking it resolved.",
+                        color = Muted,
+                        fontSize = 11.sp
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (!alert.isAcknowledged) {
-                        OutlinedButton(
-                            onClick = onAcknowledge,
-                            enabled = enabled,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Acknowledge", color = Navy, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (alert.isOpen) {
+                        if (alert.requiresAckBeforeResolve) {
+                            Button(
+                                onClick = onAcknowledge,
+                                enabled = enabled,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (updatingAction == "ACKNOWLEDGE") {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Text(
+                                        "Acknowledge",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onAcknowledge,
+                                enabled = enabled,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (updatingAction == "ACKNOWLEDGE") {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Navy
+                                    )
+                                } else {
+                                    Text(
+                                        "Acknowledge",
+                                        color = Navy,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
-                    if (canResolve) {
+
+                    if (!alert.requiresAckBeforeResolve) {
                         Button(
                             onClick = onResolve,
                             enabled = enabled,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Mark Resolved", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            if (updatingAction == "RESOLVE") {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Text(
+                                    "Mark Resolved",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -406,13 +520,10 @@ private fun AlertCard(
     }
 }
 
-
 private fun formatAlertTime(raw: String): String =
     runCatching {
-
         OffsetDateTime.parse(raw).toInstant().atZone(MalaysiaZone).format(TimeFormat) + " MYT"
     }.getOrElse {
-
         runCatching {
             Instant.parse(raw).atZone(MalaysiaZone).format(TimeFormat) + " MYT"
         }.getOrDefault(raw)

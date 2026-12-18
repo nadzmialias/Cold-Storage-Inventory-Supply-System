@@ -57,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -97,7 +98,14 @@ fun StockScreen(
     modifier: Modifier = Modifier,
     viewModel: StockViewModel = viewModel()
 ) {
+    val isPreview = LocalInspectionMode.current
     val uiState by viewModel.uiState.collectAsState()
+
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.refreshOnScreenOpen()
+        }
+    }
 
     var showHistoryTab by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }

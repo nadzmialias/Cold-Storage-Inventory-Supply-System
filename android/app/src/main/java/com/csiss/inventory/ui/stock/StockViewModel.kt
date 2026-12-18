@@ -40,6 +40,11 @@ class StockViewModel(
         refresh()
     }
 
+    fun refreshOnScreenOpen() {
+        if (_uiState.value.isSubmitting || refreshJob?.isActive == true) return
+        refresh()
+    }
+
     fun refresh() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
