@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.AlertRepository
 import com.csiss.inventory.data.SystemAlertRow
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -249,12 +250,6 @@ class AlertViewModel(
         )
     }
 
-    private fun formatAlertError(error: Exception, fallback: String): String {
-        val raw = error.message
-            ?.substringBefore("URL:")
-            ?.substringBefore("Headers:")
-            ?.trim()
-            .orEmpty()
-        return if (raw.isNotBlank()) raw.take(200) else fallback
-    }
+    private fun formatAlertError(error: Exception, fallback: String): String =
+        friendlySupabaseError(error, fallback)
 }
