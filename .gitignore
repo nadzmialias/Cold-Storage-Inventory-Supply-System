@@ -1,10 +1,11 @@
-
 # Android Studio / Gradle
 .gradle/
+**/.kotlin/
 **/build/
 **/.cxx/
 local.properties
 .idea/
+.vscode/
 *.iml
 *.apk
 *.aab
@@ -20,8 +21,12 @@ key.properties
 .env.*
 !.env.example
 
-# ESP32 credentials
+# ESP32 Wi-Fi and Supabase credentials
 secrets.h
+
+# Python cache
+__pycache__/
+*.py[cod]
 
 # Database backups (not schema files)
 backups/
@@ -31,6 +36,3 @@ backups/
 # Operating system files
 .DS_Store
 Thumbs.db
-
-# ESP32 Wi-Fi and Supabase credentials
-iot/csiss_esp32/secrets.h

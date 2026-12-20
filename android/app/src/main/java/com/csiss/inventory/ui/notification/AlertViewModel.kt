@@ -27,9 +27,6 @@ data class AlertUiState(
     val activeAlerts: List<SystemAlertRow>
         get() = alerts.filter { !it.isResolved }
 
-    val openUnacknowledgedCount: Int
-        get() = alerts.count { it.isOpen }
-
     val openCount: Int
         get() = alerts.count { !it.isResolved }
 
@@ -124,7 +121,7 @@ class AlertViewModel(
                     it.copy(
                         isInitialLoading = false,
                         isRefreshing = false,
-                        loadError = formatAlertError(e, "Unable to load alerts. Check your connection and try again.")
+                        loadError = friendlySupabaseError(e, "Unable to load alerts. Check your connection and try again.")
                     )
                 }
             }
@@ -160,7 +157,7 @@ class AlertViewModel(
                     it.copy(
                         activeActionAlertId = null,
                         activeActionType = null,
-                        actionError = formatAlertError(e, "Unable to acknowledge alert.")
+                        actionError = friendlySupabaseError(e, "Unable to acknowledge alert.")
                     )
                 }
             }
@@ -196,7 +193,7 @@ class AlertViewModel(
                     it.copy(
                         activeActionAlertId = null,
                         activeActionType = null,
-                        actionError = formatAlertError(e, "Unable to resolve alert.")
+                        actionError = friendlySupabaseError(e, "Unable to resolve alert.")
                     )
                 }
             }
@@ -227,7 +224,7 @@ class AlertViewModel(
                 _uiState.update {
                     it.copy(
                         isAcknowledgingAll = false,
-                        actionError = formatAlertError(e, "Unable to acknowledge open alerts.")
+                        actionError = friendlySupabaseError(e, "Unable to acknowledge open alerts.")
                     )
                 }
             }
@@ -249,7 +246,4 @@ class AlertViewModel(
             )
         )
     }
-
-    private fun formatAlertError(error: Exception, fallback: String): String =
-        friendlySupabaseError(error, fallback)
 }

@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.CategoryOption
 import com.csiss.inventory.data.UnitOption
 import com.csiss.inventory.data.changeInventoryProductState
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.insertInventoryProduct
 import com.csiss.inventory.data.loadInventoryProducts
 import com.csiss.inventory.data.updateInventoryProduct
@@ -216,20 +217,6 @@ internal class InventoryViewModel : ViewModel() {
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 140 &&
-            !raw.contains("http", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -117,14 +116,21 @@ object FefoEvaluator {
 
         val earlierBatch = allBatches
             .asSequence()
-            .filter { candidate ->
-                candidate.batchId != selectedBatch.batchId &&
-                        candidate.productId == selectedBatch.productId &&
-                        candidate.quantityRemaining > 0.0 &&
-                        candidate.expiryDate != null &&
-                        candidate.expiryDate.isBefore(selectedExpiry)
+            .mapNotNull { candidate ->
+                val expiry = candidate.expiryDate ?: return@mapNotNull null
+                if (
+                    candidate.batchId != selectedBatch.batchId &&
+                    candidate.productId == selectedBatch.productId &&
+                    candidate.quantityRemaining > 0.0 &&
+                    expiry.isBefore(selectedExpiry)
+                ) {
+                    candidate to expiry
+                } else {
+                    null
+                }
             }
-            .minByOrNull { it.expiryDate!! }
+            .minByOrNull { it.second }
+            ?.first
 
         return earlierBatch?.let {
             FefoWarningState(

@@ -98,6 +98,7 @@ private val TagShape = RoundedCornerShape(6.dp)
 private val TabularDigitsStyle = TextStyle(fontFeatureSettings = "tnum")
 private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
 private val DisplayDateFormat = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+private val GeneratedAtFormat = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -462,7 +463,7 @@ private fun GenerateReportCard(
                                 .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            val today = LocalDate.now()
+                            val today = LocalDate.now(MalaysiaZone)
                             val is7Days = !useAllTime && startDate == today.minusDays(7) && endDate == today
                             val is30Days = !useAllTime && startDate == today.minusDays(30) && endDate == today
 
@@ -501,7 +502,7 @@ private fun GenerateReportCard(
                                 enabled = !isGenerating,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    val init = startDate ?: LocalDate.now().minusDays(7)
+                                    val init = startDate ?: LocalDate.now(MalaysiaZone).minusDays(7)
                                     DatePickerDialog(
                                         context,
                                         { _, y, m, d -> onPickStartDate(LocalDate.of(y, m + 1, d)) },
@@ -517,7 +518,7 @@ private fun GenerateReportCard(
                                 enabled = !isGenerating,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    val init = endDate ?: LocalDate.now()
+                                    val init = endDate ?: LocalDate.now(MalaysiaZone)
                                     DatePickerDialog(
                                         context,
                                         { _, y, m, d -> onPickEndDate(LocalDate.of(y, m + 1, d)) },
@@ -1141,7 +1142,7 @@ private fun formatGeneratedAt(raw: String): String =
     runCatching {
         OffsetDateTime.parse(raw)
             .atZoneSameInstant(MalaysiaZone)
-            .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)) + " MYT"
+            .format(GeneratedAtFormat) + " MYT"
     }.getOrElse { raw }
 
 private fun openExportedFile(context: Context, exported: ExportedReportFile): Boolean {

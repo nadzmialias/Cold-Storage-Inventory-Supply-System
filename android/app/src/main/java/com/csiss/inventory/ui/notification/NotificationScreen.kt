@@ -86,29 +86,21 @@ fun NotificationScreen(
         }
     }
 
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Navy,
-            onPrimary = Color.White,
-            surface = Color.White,
-            onSurface = Ink
-        )
+    PullToRefreshBox(
+        isRefreshing = showRefreshIndicator,
+        onRefresh = { alertViewModel.refresh() },
+        state = pullToRefreshState,
+        modifier = modifier
+            .fillMaxSize()
+            .background(Background),
+        indicator = {
+            CsissLightRefreshIndicator(
+                state = pullToRefreshState,
+                isRefreshing = showRefreshIndicator,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
     ) {
-        PullToRefreshBox(
-            isRefreshing = showRefreshIndicator,
-            onRefresh = { alertViewModel.refresh() },
-            state = pullToRefreshState,
-            modifier = modifier
-                .fillMaxSize()
-                .background(Background),
-            indicator = {
-                CsissLightRefreshIndicator(
-                    state = pullToRefreshState,
-                    isRefreshing = showRefreshIndicator,
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
-            }
-        ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -250,7 +242,6 @@ fun NotificationScreen(
                 }
             }
         }
-    }
 }
 
 @Composable

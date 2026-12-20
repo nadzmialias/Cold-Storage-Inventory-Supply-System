@@ -271,7 +271,7 @@ object ReportExporter {
         var firstPageStartY = margin + 86f
         if (data.summaryMetrics.isNotEmpty()) firstPageStartY += 60f
         if (!data.truncationNotice.isNullOrBlank()) firstPageStartY += 30f
-        firstPageStartY += 24f // table header
+        firstPageStartY += 24f
 
         val continuationStartY = margin + 24f
 
@@ -371,7 +371,6 @@ object ReportExporter {
                     }
                 }
 
-                // Draw table header
                 val headerRect = RectF(margin, y, pageWidth - margin, y + 24f)
                 canvas.drawRect(headerRect, headerBgPaint)
                 var headerX = margin
@@ -417,7 +416,6 @@ object ReportExporter {
                     }
                 }
 
-                // Draw footer with "Page X of Y"
                 canvas.drawLine(margin, pageHeight - 36f, pageWidth - margin, pageHeight - 36f, borderPaint)
                 canvas.drawText("CSISS Report Export", margin, pageHeight - 22f, footerPaint)
                 val pageLabel = "Page $pageNumber of $totalPages"

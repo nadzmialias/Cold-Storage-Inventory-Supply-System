@@ -71,8 +71,7 @@ class AuthViewModel(
      */
     fun refreshProfileQuietly() {
         val current = _uiState.value
-        val userId = current.activeUserId ?: return
-        if (current.profile == null || current.isLoadingProfile) return
+        if (current.activeUserId == null || current.profile == null || current.isLoadingProfile) return
 
         viewModelScope.launch {
             try {

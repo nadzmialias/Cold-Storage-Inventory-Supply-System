@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.ManagedUser
 import com.csiss.inventory.data.UserDraft
 import com.csiss.inventory.data.UserManagementRepository
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -190,12 +191,6 @@ class UserManagementViewModel(
         _uiState.update { it.copy(error = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message?.trim().orEmpty()
-        return if (raw.isNotEmpty() && !raw.contains("http", ignoreCase = true) && !raw.contains("Exception")) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

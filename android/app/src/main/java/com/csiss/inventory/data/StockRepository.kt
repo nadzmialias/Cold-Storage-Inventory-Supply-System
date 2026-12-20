@@ -18,10 +18,6 @@ import java.time.ZoneId
 
 private val StockMalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 
-// =====================================
-// 1. MASTER & BATCH MODELS
-// =====================================
-
 @Serializable
 data class ProductItem(
     @SerialName("product_id")
@@ -127,10 +123,6 @@ data class StockTransaction(
     val batchInfo: TransactionBatchInfo? = null
 )
 
-// =====================================
-// 2. UI SNAPSHOT MODEL
-// =====================================
-
 data class EnrichedBatch(
     val batch: InventoryBatch,
     val product: ProductItem?,
@@ -160,10 +152,6 @@ data class StockSnapshot(
     val storageAreas: List<StorageArea>,
     val suppliers: List<SupplierItem>
 )
-
-// =====================================
-// 3. STOCK REPOSITORY
-// =====================================
 
 class StockRepository {
 
@@ -280,7 +268,7 @@ class StockRepository {
     }
 
     /**
-     * STOCK IN: Atomically creates an inventory_batches row and logs an 'IN' PURCHASE_RECEIPT
+     * Atomically creates an inventory_batches row and logs an 'IN' PURCHASE_RECEIPT
      * transaction via the Postgres RPC `stock_receive_batch`.
      */
     suspend fun receiveStockBatch(
@@ -318,8 +306,8 @@ class StockRepository {
     }
 
     /**
-     * STOCK OUT / DISPOSAL / ADJUSTMENT: Atomically locks the batch row (`FOR UPDATE`),
-     * updates quantity_remaining, and records the valid 'IN'/'OUT' audit transaction via RPC.
+     * Atomically locks the batch row (`FOR UPDATE`), updates quantity_remaining,
+     * and records the valid 'IN'/'OUT' audit transaction via RPC.
      */
     suspend fun recordStockMovement(
         batchId: Long,

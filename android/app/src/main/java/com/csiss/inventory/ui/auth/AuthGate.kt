@@ -68,13 +68,16 @@ fun CsissAuthGate(
         authViewModel.signOut(appContext)
     }
 
+    val loadedProfile = uiState.profile
+    val profileError = uiState.profileError
+
     when {
         sessionStatus is SessionStatus.NotAuthenticated -> {
             LoginScreen()
         }
 
-        uiState.profile != null -> {
-            content(uiState.profile!!, uiState.userEmail, logout)
+        loadedProfile != null -> {
+            content(loadedProfile, uiState.userEmail, logout)
         }
 
         sessionStatus is SessionStatus.RefreshFailure -> {
@@ -87,9 +90,9 @@ fun CsissAuthGate(
             )
         }
 
-        uiState.profileError != null -> {
+        profileError != null -> {
             AuthErrorScreen(
-                message = uiState.profileError!!,
+                message = profileError,
                 showRetry = !uiState.isUnauthorized,
                 busy = uiState.isLoadingProfile || uiState.isSigningOut,
                 onRetry = { authViewModel.retryLoadProfile() },

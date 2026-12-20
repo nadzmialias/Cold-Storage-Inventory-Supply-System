@@ -1223,7 +1223,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Product
                 ExposedDropdownMenuBox(
                     expanded = productExpanded,
                     onExpandedChange = { if (!isSubmitting) productExpanded = it }
@@ -1261,7 +1260,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Supplier
                 ExposedDropdownMenuBox(
                     expanded = supplierExpanded,
                     onExpandedChange = { if (!isSubmitting) supplierExpanded = it }
@@ -1298,7 +1296,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Batch (optional)
                 ExposedDropdownMenuBox(
                     expanded = batchExpanded,
                     onExpandedChange = { if (!isSubmitting) batchExpanded = it }
@@ -1346,7 +1343,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Quantity
                 OutlinedTextField(
                     value = quantity,
                     onValueChange = {
@@ -1367,7 +1363,6 @@ private fun ClaimFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Reason Category
                 ExposedDropdownMenuBox(
                     expanded = categoryExpanded,
                     onExpandedChange = { if (!isSubmitting) categoryExpanded = it }
@@ -1402,7 +1397,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Description
                 OutlinedTextField(
                     value = reasonDescription,
                     onValueChange = {
@@ -1417,7 +1411,6 @@ private fun ClaimFormDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Priority
                 ExposedDropdownMenuBox(
                     expanded = priorityExpanded,
                     onExpandedChange = { if (!isSubmitting) priorityExpanded = it }
@@ -1450,7 +1443,6 @@ private fun ClaimFormDialog(
                     }
                 }
 
-                // Evidence URL or Reference (optional)
                 OutlinedTextField(
                     value = evidenceUrl,
                     onValueChange = {

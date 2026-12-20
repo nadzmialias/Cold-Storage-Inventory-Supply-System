@@ -22,12 +22,14 @@ CSISS is a cold-chain inventory, supply management, and IoT temperature monitori
 4. Build and run on an Android device/emulator (`minSdk 26`).
 
 ### 2. Supabase Backend (`supabase/`)
-- **Migrations:** `supabase/migrations/` tracks recorded remote migrations.
-- **Full Live Schema Snapshot:** `supabase/schema_snapshot.sql` captures the complete current PostgreSQL schema (all 15 tables, constraints, indexes, functions, triggers, RLS policies, and `product-images` bucket).
-- **Edge Functions:**
+- **Migrations:** `supabase/migrations/` tracks all recorded remote migrations.
+- **Full Live Schema Snapshot:** `supabase/schema_snapshot.sql` captures the complete current PostgreSQL schema (all 15 tables, constraints, indexes, functions, triggers, RLS policies, and the `product-images` bucket).
+- **Edge Functions** (shared helpers in `supabase/functions/_shared/common.ts`, import map in `supabase/functions/deno.json`):
   - `supabase/functions/ingest-temperature` (`verify_jwt = false`, device-key authenticated)
   - `supabase/functions/get-temperature-limits` (`verify_jwt = false`, device-key authenticated)
   - `supabase/functions/manage-users` (`verify_jwt = true`, Admin-only)
+  - `supabase/functions/invite-supplier` (`verify_jwt = true`, Admin-only; invites suppliers and links portal accounts)
+  - `supabase/functions/manage-supplier` (`verify_jwt = true`, Admin-only; updates, toggles status + Auth ban, or deletes suppliers)
 
 ### 3. ESP32 Firmware (`iot/csiss_esp32/`)
 See [`iot/README.md`](iot/README.md) for wiring, required Arduino libraries, and `secrets.h` setup.

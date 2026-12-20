@@ -7,6 +7,7 @@ import com.csiss.inventory.data.Reorder
 import com.csiss.inventory.data.ReorderHistory
 import com.csiss.inventory.data.ReorderOptions
 import com.csiss.inventory.data.ReorderRepository
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.loadInventoryProducts
 import com.csiss.inventory.ui.inventory.Product
 import kotlinx.coroutines.CancellationException
@@ -48,8 +49,6 @@ internal data class ReorderUiState(
     val event: ReorderEvent? = null
 ) {
     val isSupplier: Boolean get() = options?.role == "SUPPLIER"
-    val isAdmin: Boolean get() = options?.role == "ADMIN"
-    val isStaffOrAdmin: Boolean get() = options?.role in setOf("ADMIN", "STAFF")
 
     fun canEditOrCancel(reorder: Reorder): Boolean {
         val opts = options ?: return false
@@ -70,18 +69,9 @@ class ReorderViewModel : ViewModel() {
 
     private var refreshJob: Job? = null
     private var detailJob: Job? = null
-    private var initialLoadTriggered = false
-
-    fun loadIfNeeded() {
-        if (!initialLoadTriggered) {
-            initialLoadTriggered = true
-            reload()
-        }
-    }
 
     fun refreshOnScreenOpen(selectedReorderId: Long? = null) {
         if (_uiState.value.isSubmitting || refreshJob?.isActive == true) return
-        initialLoadTriggered = true
         reload(selectedReorderId = selectedReorderId)
     }
 
@@ -315,23 +305,6 @@ class ReorderViewModel : ViewModel() {
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .substringBefore("Code:")
-            .substringBefore("\n")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 240 &&
-            !raw.contains("http://", ignoreCase = true) &&
-            !raw.contains("https://", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

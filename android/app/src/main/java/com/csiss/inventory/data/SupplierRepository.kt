@@ -261,17 +261,20 @@ private suspend fun callSupplierEdgeFunction(
     }.getOrNull()
 
     if (response.status.value !in 200..299 || parsed?.success != true) {
+        val parsedCode = parsed?.code?.takeIf { it.isNotBlank() }
+        val parsedMessage = parsed?.message?.takeIf { it.isNotBlank() }
+        val parsedMsg = parsed?.msg?.takeIf { it.isNotBlank() }
         val code = when {
-            !parsed?.code.isNullOrBlank() -> parsed!!.code!!
+            parsedCode != null -> parsedCode
             response.status.value == 401 -> "UNAUTHORIZED"
             response.status.value == 403 -> "FORBIDDEN"
             else -> fallbackErrorCode
         }
         val message = when {
-            !parsed?.message.isNullOrBlank() -> parsed!!.message!!
+            parsedMessage != null -> parsedMessage
             response.status.value == 401 -> "Your session expired. Please sign in again."
             response.status.value == 403 -> "Only administrators can manage suppliers."
-            !parsed?.msg.isNullOrBlank() -> parsed!!.msg!!
+            parsedMsg != null -> parsedMsg
             else -> fallbackErrorMessage
         }
         throw SupplierActionException(code, message)

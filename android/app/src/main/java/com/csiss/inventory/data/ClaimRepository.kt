@@ -126,7 +126,6 @@ class ClaimRepository(private val client: SupabaseClient) {
             .decodeList<SupplierClaim>()
     }
 
-    /** Get display name of the person who filed a claim. */
     suspend fun requesterName(claimId: Long): String? = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
             "supplier_claim_requester",
@@ -136,7 +135,6 @@ class ClaimRepository(private val client: SupabaseClient) {
         ).decodeAs<ClaimRequester>().name
     }
 
-    /** Load audit history for one claim, newest first. */
     suspend fun history(claimId: Long): List<ClaimHistory> = withContext(Dispatchers.IO) {
         client.from("supplier_claim_history")
             .select {
@@ -281,7 +279,6 @@ class ClaimRepository(private val client: SupabaseClient) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // Best-effort cleanup only.
         }
     }
 
