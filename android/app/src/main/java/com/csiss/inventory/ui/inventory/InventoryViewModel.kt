@@ -70,7 +70,10 @@ internal class InventoryViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
-                        loadError = "Unable to load inventory. Check your connection and pull to refresh."
+                        loadError = friendlySupabaseError(
+                            e,
+                            "Unable to load inventory. Check your connection and pull to refresh."
+                        )
                     )
                 }
             }
@@ -119,7 +122,8 @@ internal class InventoryViewModel : ViewModel() {
                         minimum = minimum.takeIf { isAdmin },
                         description = description,
                         resolver = resolver,
-                        photo = photo
+                        photo = photo,
+                        previousImagePath = editing.imagePath
                     )
 
                     _uiState.update { state ->
@@ -170,7 +174,11 @@ internal class InventoryViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(actionSaving = true, actionError = "") }
             try {
-                changeInventoryProductState(product.id, action)
+                changeInventoryProductState(
+                    productId = product.id,
+                    action = action,
+                    imagePath = product.imagePath
+                )
                 _uiState.update { state ->
                     val updatedList = if (action == "delete") {
                         state.products.filterNot { it.id == product.id }
@@ -198,7 +206,10 @@ internal class InventoryViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         actionSaving = false,
-                        actionError = "Couldn't ${action.lowercase()} this product. Refresh and try again."
+                        actionError = friendlySupabaseError(
+                            e,
+                            "Couldn't ${action.lowercase()} this product. Refresh and try again."
+                        )
                     )
                 }
             }

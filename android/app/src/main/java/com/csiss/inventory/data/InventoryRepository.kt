@@ -13,6 +13,7 @@ import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.storage.storage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -65,7 +66,22 @@ private data class ProductRow(
     val description: String? = null,
     @SerialName("min_stock_level") val minimum: Double?,
     @SerialName("inventory_batches")
-    val batches: List<InventoryBatchRow> = emptyList()
+    val batches: List<InventoryBatchRow> = emptyList(),
+    val reorders: List<ProductRefIdRow> = emptyList(),
+    @SerialName("supplier_claims")
+    val supplierClaims: List<ProductRefIdRow> = emptyList(),
+    @SerialName("system_alerts")
+    val systemAlerts: List<ProductAlertRefRow> = emptyList()
+)
+
+@Serializable
+private data class ProductRefIdRow(
+    val id: Long
+)
+
+@Serializable
+private data class ProductAlertRefRow(
+    @SerialName("alert_id") val alertId: Long
 )
 
 @Serializable
@@ -108,7 +124,10 @@ internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Produc
                         expiry_date,
                         suppliers(supplier_name),
                         storage_areas(storage_name)
-                    )
+                    ),
+                    reorders(id),
+                    supplier_claims(id),
+                    system_alerts(alert_id)
                     """.trimIndent()
                 )
             ) {
@@ -128,8 +147,10 @@ internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Produc
                 code = row.code.orEmpty(),
                 isActive = row.isActive,
                 hasBatches = row.batches.isNotEmpty(),
-                // Stock movements always belong to a batch (FK NOT NULL), so hasBatches covers history.
-                hasHistory = row.batches.isNotEmpty(),
+                hasHistory = row.batches.isNotEmpty() ||
+                    row.reorders.isNotEmpty() ||
+                    row.supplierClaims.isNotEmpty() ||
+                    row.systemAlerts.isNotEmpty(),
                 name = row.name.orEmpty().ifBlank { "Unnamed product" },
                 category = row.category.orEmpty(),
                 quantity = batchesWithStock.sumOf { it.quantity ?: 0.0 },
@@ -192,14 +213,14 @@ private suspend fun uploadProductImage(
 
 private suspend fun deleteUploadedImageQuietly(path: String?) {
     if (path.isNullOrBlank()) return
-    try {
-        SupabaseClientProvider.client.storage
-            .from("product-images")
-            .delete(path)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        // Best-effort cleanup if storage DELETE policy is not enabled.
+    withContext(NonCancellable + Dispatchers.IO) {
+        try {
+            SupabaseClientProvider.client.storage
+                .from("product-images")
+                .delete(path)
+        } catch (_: Exception) {
+            // Best-effort cleanup to avoid masking the primary operation outcome.
+        }
     }
 }
 
@@ -370,7 +391,8 @@ internal suspend fun updateInventoryProduct(
     minimum: Double?,
     description: String,
     resolver: ContentResolver,
-    photo: Uri?
+    photo: Uri?,
+    previousImagePath: String? = null
 ): String? = withContext(Dispatchers.IO) {
     val newImagePath = photo?.let { uploadProductImage(resolver, it) }
 
@@ -401,6 +423,10 @@ internal suspend fun updateInventoryProduct(
         val updated = updatedRows.singleOrNull()
             ?: error("Unable to update this product. Check your permissions and try again.")
 
+        if (newImagePath != null && !previousImagePath.isNullOrBlank() && previousImagePath != newImagePath) {
+            deleteUploadedImageQuietly(previousImagePath)
+        }
+
         updated.imagePath
     } catch (e: CancellationException) {
         deleteUploadedImageQuietly(newImagePath)
@@ -417,15 +443,22 @@ private data class UpdatedProductRow(
     @SerialName("image_path") val imagePath: String? = null
 )
 
-internal suspend fun changeInventoryProductState(productId: Long, action: String) =
-    withContext(Dispatchers.IO) {
-        require(action in setOf("archive", "restore", "delete"))
+internal suspend fun changeInventoryProductState(
+    productId: Long,
+    action: String,
+    imagePath: String? = null
+) = withContext(Dispatchers.IO) {
+    require(action in setOf("archive", "restore", "delete"))
 
-        SupabaseClientProvider.client.postgrest.rpc(
-            function = "csiss_inventory_product_action",
-            parameters = buildJsonObject {
-                put("p_product_id", JsonPrimitive(productId))
-                put("p_action", JsonPrimitive(action))
-            }
-        )
+    SupabaseClientProvider.client.postgrest.rpc(
+        function = "csiss_inventory_product_action",
+        parameters = buildJsonObject {
+            put("p_product_id", JsonPrimitive(productId))
+            put("p_action", JsonPrimitive(action))
+        }
+    )
+
+    if (action == "delete" && !imagePath.isNullOrBlank()) {
+        deleteUploadedImageQuietly(imagePath)
     }
+}

@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.csiss.inventory.data.GeneratedReportData
 import com.csiss.inventory.data.ReportFormat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -46,6 +47,14 @@ object ReportExporter {
 
     private val safeNegativeNumberRegex =
         Regex("^\\s*-\\d+(\\.\\d+)?(\\s*(°C|C|%|kg|g|L|Liter|pcs|tub|box|pack))?\\s*$", RegexOption.IGNORE_CASE)
+
+    // Permit cold-storage temperature ranges ("-20.0 to -18.0°C", "-19.5°C / -17.2°C")
+    // without allowing bare arithmetic formulas like "-10/2" or "-10-2".
+    private val safeNegativeRangeRegex =
+        Regex(
+            "^\\s*-\\d+(\\.\\d+)?((\\s*°?C)?\\s+to\\s+-?\\d+(\\.\\d+)?(\\s*°?C)?|\\s*°C\\s*/\\s*-?\\d+(\\.\\d+)?\\s*°C)\\s*$",
+            RegexOption.IGNORE_CASE
+        )
 
     private val utf8Bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
@@ -119,6 +128,8 @@ object ReportExporter {
                     truncationNotice = data.truncationNotice
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: ReportExportStorageException) {
             throw e
         } catch (e: Exception) {
@@ -157,7 +168,7 @@ object ReportExporter {
         val dangerousLead = trimmedLeading.firstOrNull()?.let { ch ->
             when {
                 ch == '=' || ch == '+' || ch == '@' || ch == '\t' || ch == '\r' -> true
-                ch == '-' && !safeNegativeNumberRegex.matches(value) -> true
+                ch == '-' && !safeNegativeNumberRegex.matches(value) && !safeNegativeRangeRegex.matches(value) -> true
                 else -> false
             }
         } ?: false

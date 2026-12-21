@@ -24,7 +24,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -32,6 +31,9 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.time.LocalDate
+import java.time.ZoneId
+
+private val FefoMalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 
 object BatchQrCodec {
 
@@ -52,13 +54,16 @@ object BatchQrCodec {
                 sizePx,
                 hints
             )
-            val bitmap = createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-            for (x in 0 until sizePx) {
-                for (y in 0 until sizePx) {
-                    bitmap[x, y] = if (bitMatrix[x, y]) Color.BLACK else Color.WHITE
+            val pixels = IntArray(sizePx * sizePx)
+            for (y in 0 until sizePx) {
+                val offset = y * sizePx
+                for (x in 0 until sizePx) {
+                    pixels[offset + x] = if (bitMatrix[x, y]) Color.BLACK else Color.WHITE
                 }
             }
-            bitmap
+            createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
+                setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+            }
         } catch (_: Exception) {
             null
         }
@@ -109,19 +114,24 @@ object FefoEvaluator {
     fun checkFefo(
         selectedBatch: StockBatchItem,
         allBatches: List<StockBatchItem>,
-        movementType: String
+        movementType: String,
+        today: LocalDate = LocalDate.now(FefoMalaysiaZone)
     ): FefoWarningState? {
-        if (movementType.uppercase() !in setOf("OUT", "DISPOSAL")) return null
+        val normalizedMode = movementType.uppercase()
+        if (normalizedMode !in setOf("OUT", "DISPOSAL")) return null
         val selectedExpiry = selectedBatch.expiryDate ?: return null
 
         val earlierBatch = allBatches
             .asSequence()
             .mapNotNull { candidate ->
                 val expiry = candidate.expiryDate ?: return@mapNotNull null
+                // Never recommend switching a sale dispatch (OUT) to an already-expired batch.
+                val eligibleForMode = normalizedMode != "OUT" || !expiry.isBefore(today)
                 if (
                     candidate.batchId != selectedBatch.batchId &&
                     candidate.productId == selectedBatch.productId &&
                     candidate.quantityRemaining > 0.0 &&
+                    eligibleForMode &&
                     expiry.isBefore(selectedExpiry)
                 ) {
                     candidate to expiry
@@ -146,10 +156,12 @@ fun ScanQrButton(
     onBatchCodeScanned: (String) -> Unit,
     onScanError: (String) -> Unit,
     modifier: Modifier = Modifier,
-    label: String = "Scan QR"
+    label: String = "Scan QR",
+    enabled: Boolean = true
 ) {
     val context = LocalContext.current
     OutlinedButton(
+        enabled = enabled,
         onClick = {
             BatchQrCodec.scanBatchQr(
                 context = context,

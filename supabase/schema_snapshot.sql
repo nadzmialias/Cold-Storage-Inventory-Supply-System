@@ -1,13 +1,16 @@
 -- =============================================================================
 -- CSISS Live Supabase Schema Snapshot (Reference)
--- Project: zujynwdptdmnopfhbuxn | Exported: 2026-12-19
+-- Project: zujynwdptdmnopfhbuxn | Exported: 2026-12-21
 --
--- Captures the complete live PostgreSQL schema (15 public tables, constraints,
--- indexes, functions, triggers, RLS policies, and storage bucket), reflecting
--- all migrations through 20261219141424_cleanup_duplicate_indexes_and_rls_policies.
+-- Captures the complete live PostgreSQL schema (15 public tables, standalone
+-- sequences, constraints, indexes, functions, triggers, RLS policies, and storage bucket),
+-- reflecting all migrations through 20261221135537_add_inventory_product_action_rpc_and_image_delete_policy.
 -- =============================================================================
 
 SET check_function_bodies = off;
+
+-- Standalone sequences
+CREATE SEQUENCE IF NOT EXISTS "public"."supplier_claim_code_seq" AS bigint START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
 
 -- -----------------------------------------------------------------------------
 -- 1. TABLES & LOCAL CONSTRAINTS (PK, UNIQUE, CHECK)
@@ -376,7 +379,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.alerts_acknowledge_all() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.alerts_acknowledge_all() TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.alerts_acknowledge_all() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.alerts_sync_and_list(p_resolved_limit integer DEFAULT 100)
  RETURNS SETOF system_alerts
@@ -711,7 +714,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.alerts_sync_and_list(p_resolved_limit integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.alerts_sync_and_list(p_resolved_limit integer) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.alerts_sync_and_list(p_resolved_limit integer) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text)
  RETURNS system_alerts
@@ -783,7 +786,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.check_sensor_offline()
  RETURNS void
@@ -826,7 +829,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.check_sensor_offline() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.check_sensor_offline() TO {, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.check_sensor_offline() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.csiss_check_product_write_role()
  RETURNS trigger
@@ -874,7 +877,85 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.csiss_check_product_write_role() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.csiss_check_product_write_role() TO {, a, n, o, n, ,, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.csiss_check_product_write_role() TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_role text;
+    v_action text := lower(btrim(coalesce(p_action, '')));
+    v_product_id bigint;
+    v_remaining numeric;
+    v_has_history boolean;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+    END IF;
+
+    v_role := public.csiss_inventory_role();
+    IF v_role IS DISTINCT FROM 'ADMIN' THEN
+        RAISE EXCEPTION 'Only active administrators can archive, restore, or delete products.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_action NOT IN ('archive', 'restore', 'delete') THEN
+        RAISE EXCEPTION 'Unsupported product action: %', coalesce(p_action, '');
+    END IF;
+
+    SELECT p.product_id
+    INTO v_product_id
+    FROM public.products p
+    WHERE p.product_id = p_product_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Product not found.';
+    END IF;
+
+    IF v_action = 'archive' THEN
+        SELECT coalesce(sum(b.quantity_remaining), 0)
+        INTO v_remaining
+        FROM public.inventory_batches b
+        WHERE b.product_id = p_product_id;
+
+        IF v_remaining > 0 THEN
+            RAISE EXCEPTION 'Clear remaining stock before archiving this product.';
+        END IF;
+
+        UPDATE public.products
+        SET is_active = false
+        WHERE product_id = p_product_id;
+
+    ELSIF v_action = 'restore' THEN
+        UPDATE public.products
+        SET is_active = true
+        WHERE product_id = p_product_id;
+
+    ELSIF v_action = 'delete' THEN
+        SELECT (
+            EXISTS (SELECT 1 FROM public.inventory_batches b WHERE b.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.reorders r WHERE r.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.supplier_claims c WHERE c.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.system_alerts a WHERE a.product_id = p_product_id)
+        )
+        INTO v_has_history;
+
+        IF v_has_history THEN
+            RAISE EXCEPTION 'This product has linked batches, reorders, claims, or alerts and cannot be deleted. Archive it instead.';
+        END IF;
+
+        DELETE FROM public.products
+        WHERE product_id = p_product_id;
+    END IF;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.csiss_inventory_role()
  RETURNS text
@@ -887,7 +968,7 @@ AS $function$
     WHERE u.user_id = auth.uid() AND u.status = 'ACTIVE'
 $function$;
 REVOKE ALL ON FUNCTION public.csiss_inventory_role() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.csiss_inventory_role() TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.csiss_inventory_role() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.enforce_temp_alert_status_change()
  RETURNS trigger
@@ -922,7 +1003,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.enforce_temp_alert_status_change() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.enforce_temp_alert_status_change() TO {, a, n, o, n, ,, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.enforce_temp_alert_status_change() TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.generate_supplier_claim_code()
  RETURNS trigger
@@ -938,7 +1019,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.generate_supplier_claim_code() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.generate_supplier_claim_code() TO {, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.generate_supplier_claim_code() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric)
  RETURNS TABLE(saved_log_id bigint, temperature_status text, alert_created boolean, is_duplicate boolean)
@@ -1019,7 +1100,7 @@ begin
 end;
 $function$;
 REVOKE ALL ON FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric) TO {, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_actor()
  RETURNS TABLE(user_id uuid, role text, supplier_id bigint)
@@ -1039,7 +1120,7 @@ AS $function$
       AND u.status = 'ACTIVE';
 $function$;
 REVOKE ALL ON FUNCTION public.reorder_actor() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_actor() TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_actor() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_add_supplier(p_name text)
  RETURNS void
@@ -1050,7 +1131,7 @@ begin
   raise exception 'Add new suppliers through Supplier Management, then refresh Reorder.';
 end $function$;
 REVOKE ALL ON FUNCTION public.reorder_add_supplier(p_name text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_add_supplier(p_name text) TO {, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_add_supplier(p_name text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_options()
  RETURNS jsonb
@@ -1145,7 +1226,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reorder_options() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_options() TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_options() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_requester(p_reorder_id bigint)
  RETURNS jsonb
@@ -1171,7 +1252,7 @@ AS $function$
     );
 $function$;
 REVOKE ALL ON FUNCTION public.reorder_requester(p_reorder_id bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_requester(p_reorder_id bigint) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_requester(p_reorder_id bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text)
  RETURNS bigint
@@ -1210,7 +1291,7 @@ begin
   return v_id;
 end $function$;
 REVOKE ALL ON FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text) TO {, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text)
  RETURNS bigint
@@ -1341,7 +1422,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint)
  RETURNS void
@@ -1453,7 +1534,7 @@ EXCEPTION
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reports_list_history(p_limit integer DEFAULT 100)
  RETURNS TABLE(report_id bigint, report_name character varying, report_type text, start_date date, end_date date, file_format text, generated_by uuid, generated_by_name text, generated_at timestamp with time zone)
@@ -1501,7 +1582,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reports_list_history(p_limit integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reports_list_history(p_limit integer) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reports_list_history(p_limit integer) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_at timestamp with time zone DEFAULT NULL::timestamp with time zone)
  RETURNS jsonb
@@ -1537,7 +1618,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_at timestamp with time zone DEFAULT NULL::timestamp with time zone)
  RETURNS jsonb
@@ -1582,7 +1663,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.set_reorder_reference()
  RETURNS trigger
@@ -1595,7 +1676,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.set_reorder_reference() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.set_reorder_reference() TO {, a, n, o, n, ,, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.set_reorder_reference() TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text DEFAULT NULL::text, p_notes text DEFAULT NULL::text)
  RETURNS stock_transactions
@@ -1696,7 +1777,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text, p_notes text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text, p_notes text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text, p_notes text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text DEFAULT NULL::text, p_notes text DEFAULT NULL::text)
  RETURNS stock_transactions
@@ -1810,7 +1891,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text, p_notes text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text, p_notes text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text, p_notes text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_options()
  RETURNS json
@@ -2013,7 +2094,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.supplier_claim_options() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supplier_claim_options() TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.supplier_claim_options() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_requester(p_claim_id bigint)
  RETURNS json
@@ -2064,7 +2145,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.supplier_claim_requester(p_claim_id bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supplier_claim_requester(p_claim_id bigint) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.supplier_claim_requester(p_claim_id bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text)
  RETURNS bigint
@@ -2293,7 +2374,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text DEFAULT NULL::text, p_note text DEFAULT NULL::text)
  RETURNS void
@@ -2399,7 +2480,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text, p_note text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text, p_note text) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text, p_note text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text DEFAULT NULL::text, p_receipt_id bigint DEFAULT NULL::bigint)
  RETURNS void
@@ -2620,7 +2701,7 @@ EXCEPTION
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text, p_receipt_id bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text, p_receipt_id bigint) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text, p_receipt_id bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.temperature_dashboard(p_storage_id bigint DEFAULT NULL::bigint)
  RETURNS jsonb
@@ -2756,7 +2837,7 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.temperature_dashboard(p_storage_id bigint) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.temperature_dashboard(p_storage_id bigint) TO {, a, u, t, h, e, n, t, i, c, a, t, e, d, ,, s, e, r, v, i, c, e, _, r, o, l, e, };
+GRANT EXECUTE ON FUNCTION public.temperature_dashboard(p_storage_id bigint) TO authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- 5. TRIGGERS
@@ -2959,6 +3040,11 @@ CREATE POLICY "CSISS active admins upload product images" ON "storage"."objects"
   WITH CHECK (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text))))));
+
+CREATE POLICY "CSISS active staff delete product images" ON "storage"."objects" AS PERMISSIVE FOR DELETE TO authenticated
+  USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])))))));
 
 CREATE POLICY "CSISS active staff read claim qr" ON "storage"."objects" AS PERMISSIVE FOR SELECT TO authenticated
   USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'claim-qr'::text) AND (EXISTS ( SELECT 1

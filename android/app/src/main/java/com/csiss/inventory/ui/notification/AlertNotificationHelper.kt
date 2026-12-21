@@ -37,7 +37,9 @@ object AlertNotificationHelper {
     }
 
     fun showSystemPopupIfNeeded(context: Context, openAlerts: List<SystemAlertRow>) {
-        if (openAlerts.isEmpty()) {
+        // Only unacknowledged OPEN alerts should trigger or keep a system notification banner.
+        val unacknowledged = openAlerts.filter { it.isOpen }
+        if (unacknowledged.isEmpty()) {
             reset(context)
             return
         }
@@ -64,17 +66,19 @@ object AlertNotificationHelper {
             }
         }
 
-        val currentIds = openAlerts.map { it.alertId }.toSet()
+        val currentIds = unacknowledged.map { it.alertId }.toSet()
+        val hasNewAlert: Boolean
         synchronized(lock) {
             if (currentIds == lastNotifiedAlertIds) return
+            hasNewAlert = (currentIds - lastNotifiedAlertIds).isNotEmpty()
             lastNotifiedAlertIds = currentIds
         }
 
-        val topAlert = openAlerts.first()
-        val summaryText = if (openAlerts.size == 1) {
+        val topAlert = unacknowledged.first()
+        val summaryText = if (unacknowledged.size == 1) {
             topAlert.message
         } else {
-            "${topAlert.title} (+${openAlerts.size - 1} more active alerts require attention)"
+            "${topAlert.title} (+${unacknowledged.size - 1} more open alerts require attention)"
         }
 
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -88,18 +92,23 @@ object AlertNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_csiss)
             .setColor(ContextCompat.getColor(context, R.color.csiss_splash_navy))
-            .setContentTitle("⚠️ CSISS Alert (${openAlerts.size} Active)")
+            .setContentTitle("CSISS Alert (${unacknowledged.size} Open)")
             .setContentText(summaryText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(summaryText))
             .setContentIntent(contentIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setOnlyAlertOnce(!hasNewAlert)
             .setAutoCancel(true)
-            .build()
 
-        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        if (hasNewAlert) {
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+        } else {
+            builder.setSilent(true)
+        }
+
+        NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, builder.build())
     }
 }
