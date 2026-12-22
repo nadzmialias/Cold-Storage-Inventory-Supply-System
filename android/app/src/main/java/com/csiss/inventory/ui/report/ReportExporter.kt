@@ -123,7 +123,7 @@ object ReportExporter {
                     fileName = fileName,
                     format = format,
                     uri = contentUri,
-                    locationLabel = "Downloads/CSISS/$fileName",
+                    locationLabel = "App Downloads/CSISS/$fileName",
                     rowCount = data.rows.size,
                     truncationNotice = data.truncationNotice
                 )

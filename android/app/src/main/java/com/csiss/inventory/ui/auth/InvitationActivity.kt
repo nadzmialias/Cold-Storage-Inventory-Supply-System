@@ -50,6 +50,7 @@ class InvitationActivity : ComponentActivity() {
     private var invitedUserId by mutableStateOf<String?>(null)
     private var invitationError by mutableStateOf<String?>(null)
     private var isRecoveryFlow by mutableStateOf(false)
+    private var isLeaving by mutableStateOf(false)
     private var createdTemporarySession = false
 
     private var timeoutJob: Job? = null
@@ -102,6 +103,7 @@ class InvitationActivity : ComponentActivity() {
                         InvitationStatusScreen(
                             message = invitationError,
                             isPasswordReset = isRecoveryFlow,
+                            isLeaving = isLeaving,
                             onBack = ::leaveInvitation
                         )
                     }
@@ -110,6 +112,7 @@ class InvitationActivity : ComponentActivity() {
                         InvitationStatusScreen(
                             message = null,
                             isPasswordReset = isRecoveryFlow,
+                            isLeaving = isLeaving,
                             onBack = ::leaveInvitation
                         )
                     }
@@ -136,6 +139,7 @@ class InvitationActivity : ComponentActivity() {
         timeoutJob?.cancel()
         sessionJob?.cancel()
 
+        val hadPriorTempSession = createdTemporarySession
         invitedUserId = null
         invitationError = null
         isRecoveryFlow = false
@@ -149,6 +153,12 @@ class InvitationActivity : ComponentActivity() {
             uri.host != "auth" ||
             uri.path != "/callback"
         ) {
+            if (hadPriorTempSession) {
+                lifecycleScope.launch {
+                    authRepository.signOutLocalOnly()
+                    PendingPasswordSetupGuard.clear(this@InvitationActivity)
+                }
+            }
             invitationError = "Invalid authentication link."
             return
         }
@@ -247,15 +257,27 @@ class InvitationActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun clearPendingSessionQuietly() {
+    private suspend fun clearPendingSessionQuietly(fastOfflineFallback: Boolean = false) {
         if (createdTemporarySession) {
-            authRepository.signOut()
             createdTemporarySession = false
+            if (fastOfflineFallback) {
+                val remoteDone = withTimeoutOrNull(3_000L) {
+                    authRepository.signOut()
+                    true
+                }
+                if (remoteDone == null) {
+                    authRepository.signOutLocalOnly()
+                }
+            } else {
+                authRepository.signOut()
+            }
         }
         PendingPasswordSetupGuard.clear(this)
     }
 
     private fun leaveInvitation() {
+        if (isLeaving) return
+        isLeaving = true
         timeoutJob?.cancel()
         sessionJob?.cancel()
 
@@ -266,7 +288,7 @@ class InvitationActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             try {
-                clearPendingSessionQuietly()
+                clearPendingSessionQuietly(fastOfflineFallback = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -306,10 +328,11 @@ private fun sanitizeLinkError(rawError: String, linkKind: String): String {
 private fun InvitationStatusScreen(
     message: String?,
     isPasswordReset: Boolean,
+    isLeaving: Boolean = false,
     onBack: () -> Unit
 ) {
     val navy = Color(0xFF132945)
-    val muted = Color(0xFF718198)
+    val muted = Color(0xFF506583)
     val loading = message == null
 
     Box(
@@ -361,6 +384,7 @@ private fun InvitationStatusScreen(
 
             Button(
                 onClick = onBack,
+                enabled = !isLeaving,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
@@ -370,7 +394,7 @@ private fun InvitationStatusScreen(
                     contentColor = Color.White
                 )
             ) {
-                Text("Return to Login")
+                Text(if (isLeaving) "Returning..." else "Return to Login")
             }
         }
     }

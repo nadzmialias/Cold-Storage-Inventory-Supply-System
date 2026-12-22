@@ -596,7 +596,25 @@ fun ReorderScreen(
                         )
                     }
 
-                    if (uiState.inventoryProducts != null && filteredProducts.isEmpty()) {
+                    if (uiState.inventoryProducts == null && !uiState.isRefreshing) {
+                        item {
+                            ReorderCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Unable to load active products. Check your connection and retry.",
+                                        color = Danger,
+                                        fontSize = 13.sp
+                                    )
+                                    TextButton(
+                                        onClick = { viewModel.reload() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Retry", color = Navy, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (uiState.inventoryProducts != null && filteredProducts.isEmpty()) {
                         item {
                             ReorderCard {
                                 Text(
@@ -1606,7 +1624,9 @@ private fun ReorderFilters(
             ReorderDatePicker("From", from, onSelect = onFrom)
             ReorderDatePicker("To", to, onSelect = onTo)
         } else if (from.isNotBlank() || to.isNotBlank()) {
-            Text("Request date  ${from.ifBlank { "Any date" }} to ${to.ifBlank { "Any date" }}", color = Muted, fontSize = 12.sp)
+            val fromLabel = parseDate(from)?.format(ReorderDateLabel) ?: "Any date"
+            val toLabel = parseDate(to)?.format(ReorderDateLabel) ?: "Any date"
+            Text("Request date  $fromLabel to $toLabel", color = Muted, fontSize = 12.sp)
         }
         if (!validDates) {
             Text("The end date must be on or after the start date.", color = Danger, fontSize = 12.sp)
@@ -1639,7 +1659,12 @@ private fun ReorderDatePicker(
                 initialDate.dayOfMonth
             ).apply {
                 if (minToday) {
-                    datePicker.minDate = today.atStartOfDay(MalaysiaZone).toInstant().toEpochMilli()
+                    val effectiveMin = if (selectedDate != null && selectedDate.isBefore(today)) selectedDate else today
+                    val localMinCal = java.util.Calendar.getInstance().apply {
+                        set(effectiveMin.year, effectiveMin.monthValue - 1, effectiveMin.dayOfMonth, 0, 0, 0)
+                        set(java.util.Calendar.MILLISECOND, 0)
+                    }
+                    datePicker.minDate = localMinCal.timeInMillis
                 }
                 if (selectedDate != null) {
                     setButton(android.content.DialogInterface.BUTTON_NEUTRAL, "Clear") { _, _ ->

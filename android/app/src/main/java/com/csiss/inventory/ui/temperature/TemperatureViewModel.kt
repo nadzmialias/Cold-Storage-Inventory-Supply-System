@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.TemperatureRepository
 import com.csiss.inventory.data.TemperatureSnapshot
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -98,6 +99,7 @@ class TemperatureViewModel(
 
     fun selectStorage(storageId: Long) {
         val state = _uiState.value
+        if (state.savingLimits) return
         if (state.selectedStorageId == storageId && state.snapshot?.storage?.storageId == storageId) return
         _uiState.update {
             it.copy(
@@ -152,11 +154,14 @@ class TemperatureViewModel(
                 Log.e("TempLoad", "Failed to load temperature dashboard", e)
                 _uiState.update {
                     it.copy(
-                        error = if (showSpinner || it.snapshot == null) {
-                            "Unable to retrieve temperature data. Check your connection and try again."
-                        } else {
-                            "Unable to reach server for latest readings."
-                        },
+                        error = friendlySupabaseError(
+                            e,
+                            if (showSpinner || it.snapshot == null) {
+                                "Unable to retrieve temperature data. Check your connection and try again."
+                            } else {
+                                "Unable to reach server for latest readings."
+                            }
+                        ),
                         isLoading = false,
                         manualRefreshPending = false,
                         currentTime = Instant.now()
@@ -188,7 +193,10 @@ class TemperatureViewModel(
                     Log.w("TempLimits", "Saved limits but quiet refresh failed", e)
                     null
                 }
-                if (generation != fetchGeneration) return@launch
+                if (generation != fetchGeneration) {
+                    _uiState.update { it.copy(savingLimits = false) }
+                    return@launch
+                }
                 val now = Instant.now()
                 val offset = refreshed?.serverNow?.let { it.toEpochMilli() - now.toEpochMilli() }
                     ?: _uiState.value.clockOffsetMillis
@@ -230,7 +238,10 @@ class TemperatureViewModel(
                         msg.contains("403") ->
                         "Only active administrators can update temperature limits."
                     else ->
-                        "Unable to save limits. Check your connection and Admin permissions."
+                        friendlySupabaseError(
+                            e,
+                            "Unable to save limits. Check your connection and Admin permissions."
+                        )
                 }
                 _uiState.update {
                     it.copy(

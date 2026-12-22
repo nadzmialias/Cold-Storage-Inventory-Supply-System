@@ -49,10 +49,16 @@ internal class InventoryViewModel : ViewModel() {
         refresh()
     }
 
+    fun refreshOnScreenOpen() {
+        val state = _uiState.value
+        if (state.isSaving || state.actionSaving || loadJob?.isActive == true) return
+        refresh()
+    }
+
     fun refresh() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
+            _uiState.update { it.copy(isRefreshing = true, loadError = "") }
             try {
                 val loaded = loadInventoryProducts(active = null)
                 _uiState.update {

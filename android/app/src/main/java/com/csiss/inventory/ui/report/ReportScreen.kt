@@ -106,13 +106,20 @@ fun ReportScreen(
     viewModel: ReportViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val isPreview = androidx.compose.ui.platform.LocalInspectionMode.current
     val uiState by viewModel.uiState.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
 
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.refreshOnScreenOpen()
+        }
+    }
+
     LaunchedEffect(uiState.lastExport) {
         if (uiState.lastExport != null) {
-            listState.animateScrollToItem(1)
+            listState.animateScrollToItem(2)
         }
     }
 
@@ -236,7 +243,9 @@ fun ReportScreen(
                             }
                         },
                         onShare = {
-                            shareExportedFile(context, exported)
+                            if (!shareExportedFile(context, exported)) {
+                                openError = "Unable to open the share sheet on this device."
+                            }
                         },
                         onDismiss = {
                             viewModel.clearLastExport()
@@ -246,12 +255,19 @@ fun ReportScreen(
                 }
             }
 
-            val displayError = openError ?: uiState.error
+            val displayError = openError ?: uiState.error ?: uiState.loadError
             if (!displayError.isNullOrBlank()) {
+                val isLoadFailureOnly = openError == null && uiState.error == null && uiState.loadError != null
                 item {
                     ReportErrorBanner(
                         message = displayError,
-                        onRetry = if (uiState.error != null) ({ viewModel.refresh() }) else null
+                        onRetry = if (isLoadFailureOnly) ({ viewModel.refresh() }) else null,
+                        onDismiss = if (!isLoadFailureOnly) {
+                            {
+                                openError = null
+                                viewModel.clearError()
+                            }
+                        } else null
                     )
                 }
             }
@@ -310,6 +326,8 @@ fun ReportScreen(
                         subtitle = null
                     )
                 }
+            } else if (!uiState.hasLoadedOnce && uiState.loadError != null) {
+                // Error banner above already presents the Retry action.
             } else if (filteredHistory.isEmpty()) {
                 item {
                     ReportEmptyCard(
@@ -925,7 +943,7 @@ private fun ReportHistoryCard(
                     shape = SegmentShape,
                     border = BorderStroke(1.dp, CardBorder),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 34.dp)
+                    modifier = Modifier.heightIn(min = 44.dp)
                 ) {
                     if (isReexporting) {
                         CircularProgressIndicator(
@@ -1031,22 +1049,26 @@ private fun HistoryFilterChip(
         onClick = onClick,
         shape = SegmentShape,
         color = if (selected) Navy else Color.White,
-        border = if (selected) null else BorderStroke(1.dp, CardBorder)
+        border = if (selected) null else BorderStroke(1.dp, CardBorder),
+        modifier = Modifier.heightIn(min = 40.dp)
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else Slate,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else Slate,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
     }
 }
 
 @Composable
 private fun ReportErrorBanner(
     message: String,
-    onRetry: (() -> Unit)?
+    onRetry: (() -> Unit)?,
+    onDismiss: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1080,6 +1102,18 @@ private fun ReportErrorBanner(
                 ) {
                     Text(
                         text = "Retry",
+                        color = RedDark,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else if (onDismiss != null) {
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Dismiss",
                         color = RedDark,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1158,9 +1192,9 @@ private fun openExportedFile(context: Context, exported: ExportedReportFile): Bo
     }.getOrDefault(false)
 }
 
-private fun shareExportedFile(context: Context, exported: ExportedReportFile) {
-    val uri = exported.uri ?: return
-    runCatching {
+private fun shareExportedFile(context: Context, exported: ExportedReportFile): Boolean {
+    val uri = exported.uri ?: return false
+    return runCatching {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = exported.format.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -1172,5 +1206,6 @@ private fun shareExportedFile(context: Context, exported: ExportedReportFile) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
-    }
+        true
+    }.getOrDefault(false)
 }

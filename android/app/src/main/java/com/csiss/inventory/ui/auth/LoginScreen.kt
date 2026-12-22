@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.csiss.inventory.data.Authentication
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.ui.components.CsissBrandBadge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -117,8 +118,16 @@ fun LoginScreen() {
                     )
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    errorMessage = "Unable to sign in. Check your email and password, then try again."
+                } catch (e: Exception) {
+                    val networkCheck = friendlySupabaseError(e, "")
+                    errorMessage = if (
+                        networkCheck.startsWith("Request timed out") ||
+                        networkCheck.startsWith("Unable to reach server")
+                    ) {
+                        networkCheck
+                    } else {
+                        "Unable to sign in. Check your email and password, then try again."
+                    }
                 } finally {
                     loading = false
                 }

@@ -1,15 +1,25 @@
 package com.csiss.inventory.ui.supplier
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csiss.inventory.ui.components.SummaryStat
@@ -25,21 +35,29 @@ internal fun SupplierList(
     isRefreshing: Boolean,
     hasLoadedData: Boolean
 ) {
+    var statusFilter by rememberSaveable { mutableStateOf("ALL") }
+
+    val totalCount = suppliers.size
+    val activeCount = suppliers.count { it.isActive }
+    val inactiveCount = totalCount - activeCount
+
+    val statusMatched = when (statusFilter) {
+        "ACTIVE" -> suppliers.filter { it.isActive }
+        "INACTIVE" -> suppliers.filter { !it.isActive }
+        else -> suppliers
+    }
+
     val filtered = if (search.isBlank()) {
-        suppliers
+        statusMatched
     } else {
         val query = search.trim().lowercase()
-        suppliers.filter { s ->
+        statusMatched.filter { s ->
             s.name.lowercase().contains(query) ||
                 s.contactPerson.lowercase().contains(query) ||
                 s.phone.lowercase().contains(query) ||
                 s.email.lowercase().contains(query)
         }
     }
-
-    val totalCount = suppliers.size
-    val activeCount = suppliers.count { it.isActive }
-    val inactiveCount = totalCount - activeCount
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -101,6 +119,16 @@ internal fun SupplierList(
             )
         }
 
+        item {
+            SupplierStatusTabs(
+                selected = statusFilter,
+                totalCount = totalCount,
+                activeCount = activeCount,
+                inactiveCount = inactiveCount,
+                onSelect = { statusFilter = it }
+            )
+        }
+
         if (onAdd != null) {
             item {
                 PrimaryButton(
@@ -127,10 +155,11 @@ internal fun SupplierList(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (search.isNotBlank()) {
-                            "No suppliers match \"${search.trim()}\""
-                        } else {
-                            "No suppliers found"
+                        text = when {
+                            search.isNotBlank() -> "No suppliers match \"${search.trim()}\""
+                            statusFilter == "ACTIVE" -> "No active suppliers found"
+                            statusFilter == "INACTIVE" -> "No inactive suppliers found"
+                            else -> "No suppliers found"
                         },
                         color = Muted,
                         modifier = Modifier.padding(24.dp),
@@ -145,6 +174,55 @@ internal fun SupplierList(
                 supplier = supplier,
                 onClick = { onSelect(supplier.id) }
             )
+        }
+    }
+}
+
+@Composable
+private fun SupplierStatusTabs(
+    selected: String,
+    totalCount: Int,
+    activeCount: Int,
+    inactiveCount: Int,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(White, RoundedCornerShape(12.dp))
+            .padding(4.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(
+            "ALL" to "All ($totalCount)",
+            "ACTIVE" to "Active ($activeCount)",
+            "INACTIVE" to "Inactive ($inactiveCount)"
+        ).forEach { (key, label) ->
+            val isSelected = selected == key
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isSelected) Blue else Color.Transparent)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.Tab,
+                        onClick = { onSelect(key) }
+                    )
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    color = if (isSelected) White else Muted,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

@@ -308,7 +308,7 @@ private fun AlertCategoryTabs(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) Navy else Color.Transparent)
                     .selectable(
@@ -324,7 +324,8 @@ private fun AlertCategoryTabs(
                     fontSize = 12.sp,
                     color = if (selected) Color.White else Muted,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
         }

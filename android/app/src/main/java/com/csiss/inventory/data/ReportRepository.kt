@@ -284,9 +284,13 @@ class ReportRepository {
             .decodeSingle<ReportRecord>()
 
         // Resolve author display name cleanly via history RPC if available
-        runCatching {
-            loadReportHistory(limit = 5).firstOrNull { it.reportId == inserted.reportId }
-        }.getOrNull() ?: inserted
+        try {
+            loadReportHistory(limit = 5).firstOrNull { it.reportId == inserted.reportId } ?: inserted
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            inserted
+        }
     }
 
     private suspend fun <T> fetchPaged(
@@ -420,16 +424,6 @@ class ReportRepository {
                     .decodeList<ReportMovementRow>()
             }
         }
-        val batchesDeferred = async {
-            fetchPaged(CATALOG_ROW_CAP) { from, to ->
-                client.from("inventory_batches")
-                    .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
-                        order("batch_id", Order.ASCENDING)
-                        range(from, to)
-                    }
-                    .decodeList<ReportBatchRow>()
-            }
-        }
         val productsDeferred = async {
             fetchPaged(CATALOG_ROW_CAP) { from, to ->
                 client.from("products")
@@ -443,7 +437,17 @@ class ReportRepository {
 
         val summary = summaryDeferred.await()
         val movements = movementsDeferred.await()
-        val batchMap = batchesDeferred.await().associateBy { it.batchId }
+        val neededBatchIds = movements.map { it.batchId }.distinct()
+        val batches = mutableListOf<ReportBatchRow>()
+        for (chunk in neededBatchIds.chunked(200)) {
+            val part = client.from("inventory_batches")
+                .select(Columns.raw("batch_id,product_id,storage_id,batch_code,quantity_remaining,expiry_date")) {
+                    filter { isIn("batch_id", chunk) }
+                }
+                .decodeList<ReportBatchRow>()
+            batches.addAll(part)
+        }
+        val batchMap = batches.associateBy { it.batchId }
         val productMap = productsDeferred.await().associateBy { it.productId }
 
         val rows = movements.map { m ->

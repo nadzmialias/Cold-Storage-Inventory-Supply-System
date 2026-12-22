@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.ui.claims.ClaimScreen
+import com.csiss.inventory.ui.claims.clearClaimEvidenceImageCache
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -91,7 +92,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pendingRouteFromIntent = intent?.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        if (savedInstanceState == null) {
+            pendingRouteFromIntent = intent?.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+            intent?.removeExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        }
         enableEdgeToEdge()
         WindowCompat.getInsetsController(
             window,
@@ -103,11 +107,20 @@ class MainActivity : ComponentActivity() {
                 darkTheme = false,
                 dynamicColor = false
             ) {
+                val context = LocalContext.current
+                val alertViewModel: AlertViewModel = viewModel()
                 var lastRoute by rememberSaveable { mutableStateOf(Screen.Stock.route) }
 
-                CsissAuthGate { currentUser, userEmail, onLogout ->
-                    val context = LocalContext.current
-                    val alertViewModel: AlertViewModel = viewModel()
+                val clearShellSession: () -> Unit = {
+                    lastRoute = Screen.Stock.route
+                    alertViewModel.clearSession()
+                    AlertNotificationHelper.reset(context)
+                    clearClaimEvidenceImageCache()
+                }
+
+                CsissAuthGate(
+                    onSessionCleared = clearShellSession
+                ) { currentUser, userEmail, onLogout ->
                     val alertUiState by alertViewModel.uiState.collectAsState()
                     val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
 
@@ -176,9 +189,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val handleLogout: () -> Unit = {
-                        lastRoute = Screen.Stock.route
-                        alertViewModel.clearSession()
-                        AlertNotificationHelper.reset(context)
+                        clearShellSession()
                         onLogout()
                     }
 
@@ -238,12 +249,15 @@ class MainActivity : ComponentActivity() {
                             showStartupAlertPopup = false
                             AlertNotificationHelper.reset(context)
                             withContext(Dispatchers.IO) {
-                                runCatching {
-                                    claimRepository.claims().count { it.status == "PENDING" }
-                                }.onSuccess { count ->
+                                try {
+                                    val count = claimRepository.claims().count { it.status == "PENDING" }
                                     withContext(Dispatchers.Main) {
                                         pendingClaimCount = count
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    // Keep previous badge count if transient network load fails.
                                 }
                             }
                         } else {
@@ -399,10 +413,10 @@ class MainActivity : ComponentActivity() {
                                                     badge = {
                                                         if (pendingClaimCount > 0) {
                                                             Badge(
-                                                                containerColor = Color(0xFFE45465),
+                                                                containerColor = Color(0xFFC81E32),
                                                                 contentColor = Color.White
                                                             ) {
-                                                                Text("$pendingClaimCount")
+                                                                Text(if (pendingClaimCount > 99) "99+" else "$pendingClaimCount")
                                                             }
                                                         }
                                                     }
@@ -471,10 +485,10 @@ class MainActivity : ComponentActivity() {
                                                     badge = {
                                                         if (openAlertCount > 0) {
                                                             Badge(
-                                                                containerColor = Color(0xFFE45465),
+                                                                containerColor = Color(0xFFC81E32),
                                                                 contentColor = Color.White
                                                             ) {
-                                                                Text("$openAlertCount")
+                                                                Text(if (openAlertCount > 99) "99+" else "$openAlertCount")
                                                             }
                                                         }
                                                     }
@@ -600,8 +614,8 @@ class MainActivity : ComponentActivity() {
                             onDismissRequest = { showStartupAlertPopup = false },
                             title = {
                                 Text(
-                                    text = "⚠️ Attention Required (${openAlerts.size} Active Alerts)",
-                                    color = Color(0xFFE45465),
+                                    text = "Attention Required (${openAlerts.size} Active Alerts)",
+                                    color = Color(0xFFC81E32),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp
                                 )
@@ -622,7 +636,7 @@ class MainActivity : ComponentActivity() {
                                             Column(modifier = Modifier.padding(10.dp)) {
                                                 Text(
                                                     text = alert.title,
-                                                    color = Color(0xFFE45465),
+                                                    color = Color(0xFFC81E32),
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.sp
                                                 )
@@ -638,7 +652,7 @@ class MainActivity : ComponentActivity() {
                                         Text(
                                             text = "+ ${openAlerts.size - 3} more active alerts...",
                                             fontSize = 12.sp,
-                                            color = Color(0xFF718198)
+                                            color = Color(0xFF506583)
                                         )
                                     }
                                 }
@@ -675,10 +689,10 @@ class MainActivity : ComponentActivity() {
                                 showDrawerLogoutDialog = false
                             },
                             title = {
-                                Text("Log out?")
+                                Text("Log out of CSISS?")
                             },
                             text = {
-                                Text("Do you want to end your CSISS session?")
+                                Text("You will return to the login screen.")
                             },
                             confirmButton = {
                                 TextButton(
@@ -689,7 +703,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text(
                                         text = "Log out",
-                                        color = Color(0xFFE45465)
+                                        color = Color(0xFFC81E32)
                                     )
                                 }
                             },
@@ -711,8 +725,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val route = intent.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        intent.removeExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
         setIntent(intent)
-        pendingRouteFromIntent = intent.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        pendingRouteFromIntent = route
     }
 }
 
@@ -955,7 +971,7 @@ private fun CompactManagementDrawer(
                 onClick = onLogoutClick,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = dangerText,

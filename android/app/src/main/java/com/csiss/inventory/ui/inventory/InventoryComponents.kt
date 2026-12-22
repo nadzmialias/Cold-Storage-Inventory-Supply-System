@@ -35,12 +35,12 @@ import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
 
 internal val Ink = Color(0xFF182B48)
-internal val Muted = Color(0xFF718198)
+internal val Muted = Color(0xFF506583)
 internal val Blue = Color(0xFF132945)
 internal val Background = Color(0xFFF1F6FB)
 internal val Line = Color(0xFFE0E6EF)
 internal val White = Color.White
-internal val Red = Color(0xFFE45465)
+internal val Red = Color(0xFFC81E32)
 internal val Shape = RoundedCornerShape(16.dp)
 internal val DateFormat = DateTimeFormatter.ofPattern("dd/MM/uuuu")
     .withResolverStyle(ResolverStyle.STRICT)

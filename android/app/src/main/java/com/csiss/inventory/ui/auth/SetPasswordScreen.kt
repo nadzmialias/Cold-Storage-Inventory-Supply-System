@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 private val Navy = Color(0xFF132945)
 private val Background = Color(0xFFF1F6FB)
-private val Muted = Color(0xFF718198)
+private val Muted = Color(0xFF506583)
 
 @Composable
 fun SetPasswordScreen(

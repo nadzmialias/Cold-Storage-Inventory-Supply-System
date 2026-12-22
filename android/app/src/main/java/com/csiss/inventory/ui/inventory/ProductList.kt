@@ -60,9 +60,13 @@ internal fun ProductList(
     val searchTerm = search.trim()
     val hasFilters = selectedStatus != null || selectedCategory != null
     val filtered = visibleProducts.filter { product ->
-        product.name.contains(searchTerm, ignoreCase = true) &&
-                (selectedCategory == null || product.category.trim() == selectedCategory) &&
-                (selectedStatus == null || product.status(today).name == selectedStatus)
+        val matchesQuery = searchTerm.isEmpty() ||
+            product.name.contains(searchTerm, ignoreCase = true) ||
+            product.code.contains(searchTerm, ignoreCase = true) ||
+            product.category.contains(searchTerm, ignoreCase = true)
+        matchesQuery &&
+            (selectedCategory == null || product.category.trim() == selectedCategory) &&
+            (selectedStatus == null || product.status(today).name == selectedStatus)
     }
 
     val statusOptions = listOf(
@@ -219,7 +223,7 @@ internal fun ProductList(
                 )
             }
 
-            if (filtered.isEmpty() && !isRefreshing) {
+            if (hasLoadedOnce && filtered.isEmpty() && !isRefreshing) {
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),

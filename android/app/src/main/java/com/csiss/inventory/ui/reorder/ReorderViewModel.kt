@@ -80,20 +80,27 @@ class ReorderViewModel : ViewModel() {
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, loadError = null) }
             try {
-                val (loadedOptions, loadedRows) = coroutineScope {
+                val (loadedOptions, loadedRows, preloadedProducts) = coroutineScope {
                     val optionsDeferred = async { repository.options() }
                     val rowsDeferred = async { repository.requests() }
-                    optionsDeferred.await() to rowsDeferred.await()
+                    val productsDeferred = async {
+                        try {
+                            loadInventoryProducts(active = true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("ReorderLoad", "Failed to load active inventory products", e)
+                            null
+                        }
+                    }
+                    Triple(
+                        optionsDeferred.await(),
+                        rowsDeferred.await(),
+                        productsDeferred.await()
+                    )
                 }
                 val loadedProducts = if (loadedOptions.role in setOf("ADMIN", "STAFF")) {
-                    try {
-                        loadInventoryProducts(active = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("ReorderLoad", "Failed to load active inventory products", e)
-                        _uiState.value.inventoryProducts
-                    }
+                    preloadedProducts ?: _uiState.value.inventoryProducts
                 } else {
                     null
                 }
@@ -185,7 +192,7 @@ class ReorderViewModel : ViewModel() {
                         state.copy(
                             detail = state.detail.copy(
                                 isLoading = false,
-                                error = "Unable to load status history."
+                                error = friendlyError(e, "Unable to load status history.")
                             )
                         )
                     }

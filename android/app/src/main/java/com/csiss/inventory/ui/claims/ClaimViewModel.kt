@@ -139,6 +139,12 @@ class ClaimViewModel(
         }
     }
 
+    fun refreshOnScreenOpen() {
+        if (_uiState.value.isSubmitting || loadJob?.isActive == true) return
+        initialLoadTriggered = true
+        load()
+    }
+
     fun load() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -227,7 +233,7 @@ class ClaimViewModel(
                         state.copy(
                             detail = state.detail.copy(
                                 isLoading = false,
-                                error = "Unable to load status history."
+                                error = friendlyError(e, "Unable to load status history.")
                             )
                         )
                     }

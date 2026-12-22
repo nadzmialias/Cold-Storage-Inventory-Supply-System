@@ -66,7 +66,7 @@ fun SummaryStatsCard(
 
                 Text(
                     text = stat.label,
-                    color = Color(0xFFC4B5FD),
+                    color = Color.White.copy(alpha = 0.90f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.4.sp,

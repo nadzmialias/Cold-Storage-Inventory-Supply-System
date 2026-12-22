@@ -72,6 +72,7 @@ import com.csiss.inventory.data.ProductItem
 import com.csiss.inventory.data.StockTransaction
 import com.csiss.inventory.data.StorageArea
 import com.csiss.inventory.data.SupplierItem
+import com.csiss.inventory.ui.components.CsissErrorBanner
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
@@ -263,32 +264,11 @@ fun StockScreen(
 
             uiState.loadError?.let { msg ->
                 item {
-                    Surface(
-                        color = Color(0xFFFDECEF),
-                        shape = FieldShape,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = msg,
-                                color = Color(0xFFB42332),
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = { viewModel.refresh() },
-                                enabled = !uiState.isRefreshing
-                            ) {
-                                Text("Retry", color = Color(0xFFB42332), fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
+                    CsissErrorBanner(
+                        message = msg,
+                        onRetry = { viewModel.refresh() },
+                        retryEnabled = !uiState.isRefreshing
+                    )
                 }
             }
 

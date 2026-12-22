@@ -56,14 +56,14 @@ import kotlin.math.abs
 private val Navy = Color(0xFF132945)
 private val Background = Color(0xFFF1F6FB)
 private val TextDark = Color(0xFF182B48)
-private val TextMuted = Color(0xFF718198)
+private val TextMuted = Color(0xFF506583)
 private val CardBorder = Color(0xFFE0E6EF)
 private val DividerColor = Color(0xFFEDF2F7)
-private val AlertRed = Color(0xFFE45465)
+private val AlertRed = Color(0xFFC81E32)
 private val AlertRedDark = Color(0xFFB42332)
 private val AlertRedBg = Color(0xFFFDECEF)
 private val AlertRedBorder = Color(0xFFF7B8C0)
-private val NormalGreen = Color(0xFF159C76)
+private val NormalGreen = Color(0xFF117A5C)
 
 private val HeroGradientColors = listOf(
     Color(0xFF312E81),
@@ -351,7 +351,7 @@ fun TemperatureScreen(
 
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                text = formatTime(log.recordedAt),
+                                                text = "${formatTime(log.recordedAt)} MYT",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = TextDark

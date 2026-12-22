@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.csiss.inventory.ui.components.CsissErrorBanner
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 
 private enum class SupplierPage {
@@ -34,7 +35,7 @@ fun SupplierScreen(
 
     LaunchedEffect(isPreview) {
         if (!isPreview) {
-            viewModel.loadIfNeeded()
+            viewModel.refreshOnScreenOpen()
         }
     }
 
@@ -121,26 +122,12 @@ fun SupplierScreen(
             .background(Background)
     ) {
         if (!isPreview && !uiState.loadError.isNullOrBlank() && page == SupplierPage.List) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = uiState.loadError.orEmpty(),
-                    color = Red,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = { viewModel.refresh() },
-                    enabled = !uiState.isRefreshing
-                ) {
-                    Text("Retry", color = Blue)
-                }
-            }
+            CsissErrorBanner(
+                message = uiState.loadError.orEmpty(),
+                onRetry = { viewModel.refresh() },
+                retryEnabled = !uiState.isRefreshing,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+            )
         }
 
         Box(
@@ -152,7 +139,7 @@ fun SupplierScreen(
                 SupplierPage.List -> {
                     PullToRefreshBox(
                         isRefreshing = uiState.isRefreshing,
-                        onRefresh = { if (!isPreview) viewModel.refresh() },
+                        onRefresh = { if (!isPreview && !uiState.isRefreshing) viewModel.refresh() },
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Background),
@@ -365,7 +352,7 @@ fun SupplierScreen(
                 Button(
                     enabled = !uiState.isToggling,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (targetStatus) Green else Color(0xFFF59E0B),
+                        containerColor = if (targetStatus) Green else Color(0xFFB45309),
                         contentColor = White
                     ),
                     onClick = { viewModel.setSupplierActive(selected.id, targetStatus) }

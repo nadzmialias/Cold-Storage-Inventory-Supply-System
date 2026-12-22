@@ -90,7 +90,7 @@ class AlertViewModel(
     }
 
     private fun syncAlerts(manual: Boolean) {
-        if (syncJob?.isActive == true) return
+        if (_uiState.value.isActionInFlight || syncJob?.isActive == true) return
         val expectedUserId = boundUserId
         syncJob = viewModelScope.launch {
             _uiState.update {
@@ -130,10 +130,12 @@ class AlertViewModel(
 
     fun acknowledgeAlert(alertId: Long) {
         if (_uiState.value.isActionInFlight) return
+        syncJob?.cancel()
         val expectedUserId = boundUserId
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    isRefreshing = false,
                     activeActionAlertId = alertId,
                     activeActionType = "ACKNOWLEDGE",
                     actionError = null
@@ -166,10 +168,12 @@ class AlertViewModel(
 
     fun resolveAlert(alertId: Long) {
         if (_uiState.value.isActionInFlight) return
+        syncJob?.cancel()
         val expectedUserId = boundUserId
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
+                    isRefreshing = false,
                     activeActionAlertId = alertId,
                     activeActionType = "RESOLVE",
                     actionError = null
@@ -202,9 +206,10 @@ class AlertViewModel(
 
     fun acknowledgeAll() {
         if (_uiState.value.isActionInFlight) return
+        syncJob?.cancel()
         val expectedUserId = boundUserId
         viewModelScope.launch {
-            _uiState.update { it.copy(isAcknowledgingAll = true, actionError = null) }
+            _uiState.update { it.copy(isRefreshing = false, isAcknowledgingAll = true, actionError = null) }
             try {
                 repository.acknowledgeAllOpenAlerts()
                 val loaded = repository.syncAndLoadAlerts()

@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.csiss.inventory.ui.components.CsissErrorBanner
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -46,6 +47,10 @@ fun InventoryScreen(
     val uiState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val today = LocalDate.now(MalaysiaZone)
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshOnScreenOpen()
+    }
 
     var page by rememberSaveable { mutableStateOf("list") }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -100,10 +105,11 @@ fun InventoryScreen(
             .background(Background)
     ) {
         if (uiState.loadError.isNotEmpty() && page == "list") {
-            Text(
-                text = uiState.loadError,
-                color = Red,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            CsissErrorBanner(
+                message = uiState.loadError,
+                onRetry = { viewModel.refresh() },
+                retryEnabled = !uiState.isRefreshing,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
             )
         }
 

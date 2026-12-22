@@ -1,9 +1,6 @@
 package com.csiss.inventory.data
 
 import com.csiss.inventory.BuildConfig
-import io.github.jan.supabase.auth.auth
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
@@ -54,18 +51,14 @@ private data class UserResponse(
 class UserManagementRepository {
 
     companion object {
-        // Shared singleton client prevents OkHttp thread/connection leaks per screen visit
-        private val sharedHttp by lazy { HttpClient(OkHttp) }
         private val sharedJson = Json { ignoreUnknownKeys = true }
     }
 
     private suspend fun request(body: UserRequest): UserResponse = withContext(Dispatchers.IO) {
-        val token = SupabaseClientProvider.client.auth
-            .currentSessionOrNull()
-            ?.accessToken
+        val token = SupabaseClientProvider.getFreshAccessToken()
             ?: error("Please sign in again.")
 
-        val response = sharedHttp.post(
+        val response = SupabaseClientProvider.edgeFunctionHttp.post(
             "${BuildConfig.SUPABASE_URL.trimEnd('/')}/functions/v1/manage-users"
         ) {
             header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)

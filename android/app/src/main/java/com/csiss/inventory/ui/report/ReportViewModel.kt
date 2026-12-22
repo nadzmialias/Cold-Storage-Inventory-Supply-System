@@ -22,6 +22,7 @@ data class ReportUiState(
     val hasLoadedOnce: Boolean = false,
     val isGenerating: Boolean = false,
     val reexportingReportId: Long? = null,
+    val loadError: String? = null,
     val error: String? = null,
     val lastExport: ExportedReportFile? = null
 )
@@ -44,9 +45,16 @@ class ReportViewModel(
         }
     }
 
+    fun refreshOnScreenOpen() {
+        val state = _uiState.value
+        if (!state.isLoading && !state.isGenerating) {
+            loadHistory()
+        }
+    }
+
     private fun loadHistory() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, loadError = null) }
             try {
                 val records = repository.loadReportHistory()
                 _uiState.update {
@@ -54,7 +62,7 @@ class ReportViewModel(
                         history = records,
                         isLoading = false,
                         hasLoadedOnce = true,
-                        error = null
+                        loadError = null
                     )
                 }
             } catch (e: CancellationException) {
@@ -63,7 +71,7 @@ class ReportViewModel(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
-                        error = friendlySupabaseError(
+                        loadError = friendlySupabaseError(
                             e,
                             "Unable to load report history. Check your connection and try again."
                         )
@@ -196,7 +204,7 @@ class ReportViewModel(
     }
 
     fun clearError() {
-        _uiState.update { it.copy(error = null) }
+        _uiState.update { it.copy(error = null, loadError = null) }
     }
 
     fun clearLastExport() {

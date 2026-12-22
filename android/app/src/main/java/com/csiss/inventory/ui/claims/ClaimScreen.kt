@@ -65,19 +65,19 @@ import java.util.Locale
 
 private val Navy = Color(0xFF132945)
 private val Ink = Color(0xFF182B48)
-private val Muted = Color(0xFF718198)
+private val Muted = Color(0xFF506583)
 private val Background = Color(0xFFF1F6FB)
 private val Danger = Color(0xFFC62828)
 private val DangerBg = Color(0xFFFFF1F2)
 private val DangerBorder = Color(0xFFFDA4AF)
-private val Success = Color(0xFF059669)
+private val Success = Color(0xFF117A5C)
 private val AmberBg = Color(0xFFFFFBEB)
 private val AmberText = Color(0xFFB45309)
 private val AmberBorder = Color(0xFFFCD34D)
 
 private val MalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 private val ClaimTimestampFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a", Locale.ENGLISH)
+    DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm 'MYT'", Locale.ENGLISH)
 
 private const val MAX_EVIDENCE_IMAGE_BYTES = 5 * 1024 * 1024
 private const val MAX_EVIDENCE_IMAGE_DIM = 1024
@@ -91,6 +91,13 @@ private object ClaimEvidenceImageCache {
     fun put(key: String, bitmap: Bitmap) {
         cache.put(key, bitmap)
     }
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
+internal fun clearClaimEvidenceImageCache() {
+    ClaimEvidenceImageCache.clear()
 }
 
 private val UnsafeEvidenceSchemeRegex =
@@ -109,7 +116,7 @@ fun ClaimScreen(
 
     LaunchedEffect(isPreview) {
         if (!isPreview) {
-            vm.loadIfNeeded()
+            vm.refreshOnScreenOpen()
         }
     }
 
@@ -244,7 +251,7 @@ fun ClaimScreen(
     ) {
         PullToRefreshBox(
             isRefreshing = uiState.isLoading,
-            onRefresh = { if (!isPreview) vm.load() },
+            onRefresh = { if (!isPreview && !uiState.isSubmitting) vm.load() },
             modifier = Modifier.fillMaxSize(),
             state = pullToRefreshState,
             indicator = {
@@ -348,7 +355,11 @@ fun ClaimScreen(
                         ),
                         placeholder = {
                             Text(
-                                text = "Search stock, supplier, or claim code…",
+                                text = if (supplierMode) {
+                                    "Search stock or claim code…"
+                                } else {
+                                    "Search stock, supplier, or claim code…"
+                                },
                                 color = Muted,
                                 fontSize = 13.sp,
                                 maxLines = 1,
@@ -402,6 +413,7 @@ fun ClaimScreen(
                     ClaimCard(
                         claim = claim,
                         options = uiState.options,
+                        showSupplier = !supplierMode,
                         onClick = {
                             selectedClaimId = claim.id
                             showDetail = true
@@ -410,7 +422,9 @@ fun ClaimScreen(
                     )
                 }
 
-                item { Spacer(Modifier.height(76.dp)) }
+                if (uiState.isStaffOrAdmin) {
+                    item { Spacer(Modifier.height(76.dp)) }
+                }
             }
         }
 
@@ -447,7 +461,7 @@ fun ClaimScreen(
             detailState = uiState.detail,
             isAdmin = uiState.isAdmin,
             isStaffOrAdmin = uiState.isStaffOrAdmin,
-            isSupplier = uiState.isSupplier,
+            isSupplier = supplierMode,
             canEditOrCancel = uiState.canEditOrCancel(selectedClaim),
             onEdit = { target ->
                 editClaimId = target.id
@@ -620,7 +634,7 @@ private fun ClaimFilterTabs(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (selected) Navy else Color.Transparent)
                     .selectable(
@@ -648,6 +662,7 @@ private fun ClaimFilterTabs(
 private fun ClaimCard(
     claim: SupplierClaim,
     options: ClaimOptions?,
+    showSupplier: Boolean = true,
     onClick: () -> Unit
 ) {
     val product = options?.products?.firstOrNull { it.id == claim.productId }
@@ -685,13 +700,15 @@ private fun ClaimCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = supplierName,
-                fontSize = 12.sp,
-                color = Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (showSupplier) {
+                Text(
+                    text = supplierName,
+                    fontSize = 12.sp,
+                    color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = claim.reasonDescription,
                 fontSize = 12.sp,
@@ -800,9 +817,11 @@ private fun ClaimDetailSheet(
             DetailRow("Affected Qty", formatClaimQuantity(claim.affectedQuantity, productUnit))
             DetailRow("Priority", claim.priority)
             DetailRow("Resolution", resolutionLabel)
-            detailState.requesterName?.takeIf { it.isNotBlank() }?.let { requester ->
-                val roleSuffix = claim.createdByRole?.let { " (${formatStatusLabel(it)})" }.orEmpty()
-                DetailRow("Filed By", "$requester$roleSuffix")
+            if (!isSupplier) {
+                detailState.requesterName?.takeIf { it.isNotBlank() }?.let { requester ->
+                    val roleSuffix = claim.createdByRole?.let { " (${formatStatusLabel(it)})" }.orEmpty()
+                    DetailRow("Filed By", "$requester$roleSuffix")
+                }
             }
             if (claim.createdAt.isNotBlank()) {
                 DetailRow("Filed On", formatClaimTimestamp(claim.createdAt))
@@ -1751,12 +1770,20 @@ private fun AdminResolutionDialog(
             pickedQrUri != null -> {
                 isDecodingPreview = true
                 previewDecodeError = null
-                val decoded = runCatching { onDecodeUriBitmap(pickedQrUri) }
-                value = decoded.getOrNull()
-                if (value == null) {
-                    previewDecodeError = decoded.exceptionOrNull()?.message
+                val decoded = try {
+                    onDecodeUriBitmap(pickedQrUri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    previewDecodeError = e.message
                         ?.takeIf { it.isNotBlank() }
                         ?: "Could not read the selected image. Choose a PNG, JPG, WebP, or HEIC picture."
+                    null
+                }
+                value = decoded
+                if (decoded == null && previewDecodeError == null) {
+                    previewDecodeError =
+                        "Could not read the selected image. Choose a PNG, JPG, WebP, or HEIC picture."
                 }
                 isDecodingPreview = false
             }
@@ -1769,9 +1796,18 @@ private fun AdminResolutionDialog(
                 } else {
                     isDecodingPreview = true
                     previewDecodeError = null
-                    val loaded = runCatching { onLoadQrBitmap(existingQrPath) }.getOrNull()
+                    val loaded = try {
+                        onLoadQrBitmap(existingQrPath)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (loaded != null) {
                         ClaimEvidenceImageCache.put("qr:$existingQrPath", loaded)
+                    } else {
+                        previewDecodeError =
+                            "Could not load the current payment QR preview. You can upload a new QR picture."
                     }
                     value = loaded
                     isDecodingPreview = false
@@ -1786,8 +1822,9 @@ private fun AdminResolutionDialog(
     }
 
     val needsQr = selectedType == "REFUND"
-    val hasValidPickedQr = pickedQrUri != null && previewDecodeError == null
-    val hasQr = hasValidPickedQr || existingQrPath != null
+    val hasValidPickedQr = pickedQrUri != null && previewDecodeError == null && qrPickError == null
+    val hasUsableExistingQr = pickedQrUri == null && existingQrPath != null && qrPickError == null
+    val hasQr = hasValidPickedQr || hasUsableExistingQr
     val qrError = when {
         !qrPickError.isNullOrBlank() -> qrPickError
         !previewDecodeError.isNullOrBlank() -> previewDecodeError
@@ -1875,22 +1912,24 @@ private fun AdminResolutionDialog(
                             )
                             Text("Loading QR preview…", fontSize = 12.sp, color = Muted)
                         }
-                    } else if (previewBitmap != null) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
-                            color = Color(0xFFF8FAFC),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Image(
-                                bitmap = previewBitmap!!.asImageBitmap(),
-                                contentDescription = "Selected payment QR code preview",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(190.dp)
-                                    .padding(8.dp)
-                            )
+                    } else {
+                        previewBitmap?.let { bmp ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
+                                color = Color(0xFFF8FAFC),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Selected payment QR code preview",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(190.dp)
+                                        .padding(8.dp)
+                                )
+                            }
                         }
                     }
 
@@ -2066,15 +2105,17 @@ private fun ClaimRefundQrSection(
                     }
                 }
                 bitmap != null -> {
-                    Image(
-                        bitmap = bitmap!!.asImageBitmap(),
-                        contentDescription = "Administrator payment QR code",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(220.dp)
-                            .padding(12.dp)
-                    )
+                    bitmap?.let { bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Administrator payment QR code",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .padding(12.dp)
+                        )
+                    }
                 }
                 loadFailed -> {
                     Text(
