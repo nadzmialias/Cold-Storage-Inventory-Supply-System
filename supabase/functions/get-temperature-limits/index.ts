@@ -1,40 +1,8 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
-
-async function keysMatch(a: string, b: string): Promise<boolean> {
-  const encoder = new TextEncoder();
-  const [hashA, hashB] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(a)),
-    crypto.subtle.digest("SHA-256", encoder.encode(b)),
-  ]);
-  const left = new Uint8Array(hashA);
-  const right = new Uint8Array(hashB);
-
-  let difference = 0;
-  for (let i = 0; i < left.length; i++) {
-    difference |= left[i] ^ right[i];
-  }
-  return difference === 0;
-}
-
-function getServiceKey(): string | undefined {
-  try {
-    const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
-    if (raw) {
-      const secretKeys = JSON.parse(raw) as Record<string, string>;
-      if (secretKeys["default"]) return secretKeys["default"];
-    }
-  } catch (err) {
-    console.error("Invalid SUPABASE_SECRET_KEYS JSON:", err);
-  }
-  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-}
-
-function jsonResponse(body: Record<string, unknown>, status: number): Response {
-  return Response.json(body, {
-    status,
-    headers: { "cache-control": "no-store" },
-  });
-}
+import {
+  createAdminClient,
+  jsonResponse,
+  keysMatch,
+} from "../_shared/common.ts";
 
 Deno.serve(async (req: Request) => {
   try {
@@ -44,13 +12,11 @@ Deno.serve(async (req: Request) => {
 
     const deviceKey = Deno.env.get("IOT_DEVICE_KEY");
     const storageId = Number(Deno.env.get("IOT_STORAGE_ID"));
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const serverKey = getServiceKey();
+    const supabase = createAdminClient();
 
     if (
       !deviceKey ||
-      !supabaseUrl ||
-      !serverKey ||
+      !supabase ||
       !Number.isSafeInteger(storageId) ||
       storageId <= 0
     ) {
@@ -61,10 +27,6 @@ Deno.serve(async (req: Request) => {
     if (!(await keysMatch(providedKey, deviceKey))) {
       return jsonResponse({ success: false, message: "Unauthorized device" }, 401);
     }
-
-    const supabase = createClient(supabaseUrl, serverKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
 
     const { data, error } = await supabase
       .from("storage_areas")

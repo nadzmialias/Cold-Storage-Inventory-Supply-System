@@ -2,12 +2,9 @@ package com.csiss.inventory.data
 
 import com.csiss.inventory.BuildConfig
 import com.csiss.inventory.ui.supplier.Supplier
-import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Columns
 import io.github.jan.supabase.postgrest.query.Order
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -95,7 +92,6 @@ private data class EdgeSupplierResponse(
     val supplier: SupplierRow? = null
 )
 
-private val supplierHttp by lazy { HttpClient(OkHttp) }
 private val supplierJson = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
@@ -228,13 +224,11 @@ private suspend fun callSupplierEdgeFunction(
     networkErrorMessage: String,
     fallbackErrorMessage: String
 ): EdgeSupplierResponse = withContext(Dispatchers.IO) {
-    val token = SupabaseClientProvider.client.auth
-        .currentSessionOrNull()
-        ?.accessToken
+    val token = SupabaseClientProvider.getFreshAccessToken()
         ?: throw SupplierActionException("UNAUTHORIZED", "Your session expired. Please sign in again.")
 
     val response = try {
-        supplierHttp.post(
+        SupabaseClientProvider.edgeFunctionHttp.post(
             "${BuildConfig.SUPABASE_URL.trimEnd('/')}/functions/v1/$functionName"
         ) {
             header("apikey", BuildConfig.SUPABASE_PUBLISHABLE_KEY)
@@ -261,17 +255,20 @@ private suspend fun callSupplierEdgeFunction(
     }.getOrNull()
 
     if (response.status.value !in 200..299 || parsed?.success != true) {
+        val parsedCode = parsed?.code?.takeIf { it.isNotBlank() }
+        val parsedMessage = parsed?.message?.takeIf { it.isNotBlank() }
+        val parsedMsg = parsed?.msg?.takeIf { it.isNotBlank() }
         val code = when {
-            !parsed?.code.isNullOrBlank() -> parsed!!.code!!
+            parsedCode != null -> parsedCode
             response.status.value == 401 -> "UNAUTHORIZED"
             response.status.value == 403 -> "FORBIDDEN"
             else -> fallbackErrorCode
         }
         val message = when {
-            !parsed?.message.isNullOrBlank() -> parsed!!.message!!
+            parsedMessage != null -> parsedMessage
             response.status.value == 401 -> "Your session expired. Please sign in again."
             response.status.value == 403 -> "Only administrators can manage suppliers."
-            !parsed?.msg.isNullOrBlank() -> parsed!!.msg!!
+            parsedMsg != null -> parsedMsg
             else -> fallbackErrorMessage
         }
         throw SupplierActionException(code, message)

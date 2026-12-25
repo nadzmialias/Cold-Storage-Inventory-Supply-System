@@ -20,6 +20,7 @@ import io.github.jan.supabase.auth.status.SessionStatus
 @Composable
 fun CsissAuthGate(
     authViewModel: AuthViewModel = viewModel(),
+    onSessionCleared: () -> Unit = {},
     content: @Composable (
         user: CsissUser,
         userEmail: String?,
@@ -39,10 +40,17 @@ fun CsissAuthGate(
             ?.user
             ?.id
 
-    // Clear profile only on genuine sign-out, not transient token refresh.
+    // Clear profile and shell session state on genuine sign-out or revocation.
     LaunchedEffect(sessionStatus) {
         if (sessionStatus is SessionStatus.NotAuthenticated) {
             authViewModel.onSignedOut()
+            onSessionCleared()
+        }
+    }
+
+    LaunchedEffect(uiState.isUnauthorized) {
+        if (uiState.isUnauthorized) {
+            onSessionCleared()
         }
     }
 
@@ -65,16 +73,20 @@ fun CsissAuthGate(
     }
 
     val logout: () -> Unit = {
+        onSessionCleared()
         authViewModel.signOut(appContext)
     }
+
+    val loadedProfile = uiState.profile
+    val profileError = uiState.profileError
 
     when {
         sessionStatus is SessionStatus.NotAuthenticated -> {
             LoginScreen()
         }
 
-        uiState.profile != null -> {
-            content(uiState.profile!!, uiState.userEmail, logout)
+        loadedProfile != null -> {
+            content(loadedProfile, uiState.userEmail, logout)
         }
 
         sessionStatus is SessionStatus.RefreshFailure -> {
@@ -87,9 +99,9 @@ fun CsissAuthGate(
             )
         }
 
-        uiState.profileError != null -> {
+        profileError != null -> {
             AuthErrorScreen(
-                message = uiState.profileError!!,
+                message = profileError,
                 showRetry = !uiState.isUnauthorized,
                 busy = uiState.isLoadingProfile || uiState.isSigningOut,
                 onRetry = { authViewModel.retryLoadProfile() },

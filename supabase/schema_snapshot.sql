@@ -1,13 +1,16 @@
 -- =============================================================================
 -- CSISS Live Supabase Schema Snapshot (Reference)
--- Project: zujynwdptdmnopfhbuxn | Exported: 2026-11-26
+-- Project: zujynwdptdmnopfhbuxn | Exported: 2026-12-21
 --
--- Captures the complete live PostgreSQL schema (15 public tables, constraints,
--- indexes, functions, triggers, RLS policies, and storage bucket), including
--- DDL applied via Supabase Studio outside supabase/migrations/.
+-- Captures the complete live PostgreSQL schema (15 public tables, standalone
+-- sequences, constraints, indexes, functions, triggers, RLS policies, and storage bucket),
+-- reflecting all migrations through 20261221135537_add_inventory_product_action_rpc_and_image_delete_policy.
 -- =============================================================================
 
 SET check_function_bodies = off;
+
+-- Standalone sequences
+CREATE SEQUENCE IF NOT EXISTS "public"."supplier_claim_code_seq" AS bigint START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;
 
 -- -----------------------------------------------------------------------------
 -- 1. TABLES & LOCAL CONSTRAINTS (PK, UNIQUE, CHECK)
@@ -16,8 +19,8 @@ SET check_function_bodies = off;
 CREATE TABLE "public"."categories" (
   "category_id" bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   "category_name" text NOT NULL,
-  CONSTRAINT "categories_category_name_check" CHECK (btrim(category_name) <> ''::text),
-  CONSTRAINT "categories_pkey" PRIMARY KEY (category_id)
+  CONSTRAINT "categories_pkey" PRIMARY KEY (category_id),
+  CONSTRAINT "categories_category_name_check" CHECK ((btrim(category_name) <> ''::text))
 );
 ALTER TABLE "public"."categories" ENABLE ROW LEVEL SECURITY;
 
@@ -30,8 +33,8 @@ CREATE TABLE "public"."inventory_batches" (
   "quantity_remaining" numeric(12,3) NOT NULL DEFAULT 0,
   "expiry_date" date NOT NULL,
   "received_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "inventory_batches_quantity_remaining_check" CHECK (quantity_remaining >= 0::numeric),
-  CONSTRAINT "inventory_batches_pkey" PRIMARY KEY (batch_id)
+  CONSTRAINT "inventory_batches_pkey" PRIMARY KEY (batch_id),
+  CONSTRAINT "inventory_batches_quantity_remaining_check" CHECK ((quantity_remaining >= (0)::numeric))
 );
 ALTER TABLE "public"."inventory_batches" ENABLE ROW LEVEL SECURITY;
 
@@ -48,9 +51,9 @@ CREATE TABLE "public"."products" (
   "category_id" bigint,
   "unit_id" bigint,
   "description" text,
-  CONSTRAINT "products_min_stock_level_check" CHECK (min_stock_level >= 0::numeric),
   CONSTRAINT "products_pkey" PRIMARY KEY (product_id),
-  CONSTRAINT "products_product_code_key" UNIQUE (product_code)
+  CONSTRAINT "products_product_code_key" UNIQUE (product_code),
+  CONSTRAINT "products_min_stock_level_check" CHECK ((min_stock_level >= (0)::numeric))
 );
 ALTER TABLE "public"."products" ENABLE ROW LEVEL SECURITY;
 
@@ -80,12 +83,12 @@ CREATE TABLE "public"."reorders" (
   "priority" text NOT NULL DEFAULT 'NORMAL'::text,
   "created_by_role" text,
   "additional_reason" text NOT NULL DEFAULT ''::text,
-  CONSTRAINT "csiss_reorders_created_by_role_check" CHECK (created_by_role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])),
-  CONSTRAINT "csiss_reorders_priority_check" CHECK (priority = ANY (ARRAY['NORMAL'::text, 'URGENT'::text])),
-  CONSTRAINT "csiss_reorders_quantity_check" CHECK (quantity > 0::numeric AND quantity < 'Infinity'::numeric),
-  CONSTRAINT "csiss_reorders_status_check" CHECK (status = ANY (ARRAY['PENDING_APPROVAL'::text, 'PENDING'::text, 'ACCEPTED'::text, 'PREPARING'::text, 'DISPATCHED'::text, 'DELIVERED'::text, 'RECEIVED'::text, 'REJECTED'::text, 'ADMIN_REJECTED'::text, 'CANCELLED'::text])),
   CONSTRAINT "csiss_reorders_pkey" PRIMARY KEY (id),
-  CONSTRAINT "csiss_reorders_receipt_id_key" UNIQUE (receipt_id)
+  CONSTRAINT "csiss_reorders_receipt_id_key" UNIQUE (receipt_id),
+  CONSTRAINT "csiss_reorders_created_by_role_check" CHECK ((created_by_role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))),
+  CONSTRAINT "csiss_reorders_priority_check" CHECK ((priority = ANY (ARRAY['NORMAL'::text, 'URGENT'::text]))),
+  CONSTRAINT "csiss_reorders_quantity_check" CHECK (((quantity > (0)::numeric) AND (quantity < 'Infinity'::numeric))),
+  CONSTRAINT "csiss_reorders_status_check" CHECK ((status = ANY (ARRAY['PENDING_APPROVAL'::text, 'PENDING'::text, 'ACCEPTED'::text, 'PREPARING'::text, 'DISPATCHED'::text, 'DELIVERED'::text, 'RECEIVED'::text, 'REJECTED'::text, 'ADMIN_REJECTED'::text, 'CANCELLED'::text])))
 );
 ALTER TABLE "public"."reorders" ENABLE ROW LEVEL SECURITY;
 
@@ -98,10 +101,10 @@ CREATE TABLE "public"."reports" (
   "file_format" text NOT NULL,
   "generated_by" uuid NOT NULL,
   "generated_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "chk_report_dates" CHECK (start_date IS NULL AND end_date IS NULL OR start_date IS NOT NULL AND end_date IS NOT NULL AND start_date <= end_date),
-  CONSTRAINT "reports_file_format_check" CHECK (file_format = ANY (ARRAY['PDF'::text, 'CSV'::text])),
-  CONSTRAINT "reports_report_type_check" CHECK (report_type = ANY (ARRAY['INVENTORY'::text, 'STOCK_MOVEMENT'::text, 'EXPIRY'::text, 'SUPPLIER'::text, 'TEMPERATURE'::text])),
-  CONSTRAINT "reports_pkey" PRIMARY KEY (report_id)
+  CONSTRAINT "reports_pkey" PRIMARY KEY (report_id),
+  CONSTRAINT "chk_report_dates" CHECK ((((start_date IS NULL) AND (end_date IS NULL)) OR ((start_date IS NOT NULL) AND (end_date IS NOT NULL) AND (start_date <= end_date)))),
+  CONSTRAINT "reports_file_format_check" CHECK ((file_format = ANY (ARRAY['PDF'::text, 'CSV'::text]))),
+  CONSTRAINT "reports_report_type_check" CHECK ((report_type = ANY (ARRAY['INVENTORY'::text, 'STOCK_MOVEMENT'::text, 'EXPIRY'::text, 'SUPPLIER'::text, 'TEMPERATURE'::text])))
 );
 ALTER TABLE "public"."reports" ENABLE ROW LEVEL SECURITY;
 
@@ -115,10 +118,10 @@ CREATE TABLE "public"."stock_transactions" (
   "reference_code" character varying(50),
   "notes" character varying(255),
   "recorded_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "stock_transactions_quantity_check" CHECK (quantity > 0::numeric),
-  CONSTRAINT "stock_transactions_reason_check" CHECK (reason = ANY (ARRAY['PURCHASE_RECEIPT'::text, 'STOCK_IN'::text, 'SUPPLIER_DELIVERY'::text, 'SALE_DISPATCH'::text, 'STOCK_OUT'::text, 'SPOILED'::text, 'EXPIRED'::text, 'INVENTORY_AUDIT'::text, 'ADJUSTMENT'::text])),
-  CONSTRAINT "stock_transactions_transaction_type_check" CHECK (transaction_type = ANY (ARRAY['IN'::text, 'OUT'::text])),
-  CONSTRAINT "stock_transactions_pkey" PRIMARY KEY (movement_id)
+  CONSTRAINT "stock_transactions_pkey" PRIMARY KEY (movement_id),
+  CONSTRAINT "stock_transactions_quantity_check" CHECK ((quantity > (0)::numeric)),
+  CONSTRAINT "stock_transactions_reason_check" CHECK ((reason = ANY (ARRAY['PURCHASE_RECEIPT'::text, 'STOCK_IN'::text, 'SUPPLIER_DELIVERY'::text, 'SALE_DISPATCH'::text, 'STOCK_OUT'::text, 'SPOILED'::text, 'EXPIRED'::text, 'INVENTORY_AUDIT'::text, 'ADJUSTMENT'::text]))),
+  CONSTRAINT "stock_transactions_transaction_type_check" CHECK ((transaction_type = ANY (ARRAY['IN'::text, 'OUT'::text])))
 );
 ALTER TABLE "public"."stock_transactions" ENABLE ROW LEVEL SECURITY;
 
@@ -128,9 +131,9 @@ CREATE TABLE "public"."storage_areas" (
   "min_temperature" numeric(5,2) NOT NULL,
   "max_temperature" numeric(5,2) NOT NULL,
   "is_active" boolean NOT NULL DEFAULT true,
-  CONSTRAINT "chk_temperature_limits" CHECK (min_temperature < max_temperature),
   CONSTRAINT "storage_areas_pkey" PRIMARY KEY (storage_id),
-  CONSTRAINT "storage_areas_storage_name_key" UNIQUE (storage_name)
+  CONSTRAINT "storage_areas_storage_name_key" UNIQUE (storage_name),
+  CONSTRAINT "chk_temperature_limits" CHECK ((min_temperature < max_temperature))
 );
 ALTER TABLE "public"."storage_areas" ENABLE ROW LEVEL SECURITY;
 
@@ -166,13 +169,16 @@ CREATE TABLE "public"."supplier_claims" (
   "created_by_role" character varying(30),
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
   "updated_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "supplier_claims_category_check" CHECK (reason_category::text = ANY (ARRAY['DAMAGED_PACKAGING'::character varying, 'TEMPERATURE_ABUSE'::character varying, 'EXPIRED_ON_ARRIVAL'::character varying, 'WRONG_ITEM'::character varying, 'SHORTAGE'::character varying, 'QUALITY_DEFECT'::character varying, 'OTHER'::character varying]::text[])),
-  CONSTRAINT "supplier_claims_priority_check" CHECK (priority::text = ANY (ARRAY['NORMAL'::character varying, 'URGENT'::character varying]::text[])),
-  CONSTRAINT "supplier_claims_quantity_check" CHECK (affected_quantity > 0::numeric),
-  CONSTRAINT "supplier_claims_status_check" CHECK (status::text = ANY (ARRAY['PENDING'::character varying, 'APPROVED'::character varying, 'REJECTED'::character varying, 'PROCESSING'::character varying, 'DISPATCHED'::character varying, 'DELIVERED'::character varying, 'CLOSED'::character varying, 'CANCELLED'::character varying]::text[])),
-  CONSTRAINT "supplier_claims_type_check" CHECK (claim_type::text = ANY (ARRAY['REPLACEMENT'::character varying, 'REFUND'::character varying]::text[])),
+  "refund_qr_url" text,
+  "resolution_selected_at" timestamp with time zone,
+  "resolution_selected_by" uuid,
   CONSTRAINT "supplier_claims_pkey" PRIMARY KEY (id),
-  CONSTRAINT "supplier_claims_claim_code_key" UNIQUE (claim_code)
+  CONSTRAINT "supplier_claims_claim_code_key" UNIQUE (claim_code),
+  CONSTRAINT "supplier_claims_category_check" CHECK (((reason_category)::text = ANY ((ARRAY['DAMAGED_PACKAGING'::character varying, 'TEMPERATURE_ABUSE'::character varying, 'EXPIRED_ON_ARRIVAL'::character varying, 'WRONG_ITEM'::character varying, 'SHORTAGE'::character varying, 'QUALITY_DEFECT'::character varying, 'OTHER'::character varying])::text[]))),
+  CONSTRAINT "supplier_claims_priority_check" CHECK (((priority)::text = ANY ((ARRAY['LOW'::character varying, 'NORMAL'::character varying, 'HIGH'::character varying, 'URGENT'::character varying])::text[]))),
+  CONSTRAINT "supplier_claims_quantity_check" CHECK ((affected_quantity > (0)::numeric)),
+  CONSTRAINT "supplier_claims_status_check" CHECK (((status)::text = ANY (ARRAY[('PENDING'::character varying)::text, ('APPROVED'::character varying)::text, ('REJECTED'::character varying)::text, ('PROCESSING'::character varying)::text, ('DISPATCHED'::character varying)::text, ('DELIVERED'::character varying)::text, ('REFUND_ISSUED'::character varying)::text, ('CLOSED'::character varying)::text, ('CANCELLED'::character varying)::text]))),
+  CONSTRAINT "supplier_claims_type_check" CHECK (((claim_type)::text = ANY ((ARRAY['REPLACEMENT'::character varying, 'REFUND'::character varying])::text[])))
 );
 ALTER TABLE "public"."supplier_claims" ENABLE ROW LEVEL SECURITY;
 
@@ -185,7 +191,9 @@ CREATE TABLE "public"."suppliers" (
   "address" text,
   "is_active" boolean NOT NULL DEFAULT true,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "suppliers_pkey" PRIMARY KEY (supplier_id)
+  "user_id" uuid,
+  CONSTRAINT "suppliers_pkey" PRIMARY KEY (supplier_id),
+  CONSTRAINT "suppliers_user_id_key" UNIQUE (user_id)
 );
 ALTER TABLE "public"."suppliers" ENABLE ROW LEVEL SECURITY;
 
@@ -202,11 +210,12 @@ CREATE TABLE "public"."system_alerts" (
   "acknowledged_at" timestamp with time zone,
   "resolved_at" timestamp with time zone,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "chk_alert_acknowledgement" CHECK (status <> 'ACKNOWLEDGED'::text OR acknowledged_at IS NOT NULL),
-  CONSTRAINT "chk_alert_resolution" CHECK (status <> 'RESOLVED'::text OR resolved_at IS NOT NULL),
-  CONSTRAINT "chk_alert_target" CHECK (alert_type = 'LOW_STOCK'::text AND product_id IS NOT NULL AND batch_id IS NULL AND storage_id IS NULL AND temperature_log_id IS NULL OR (alert_type = ANY (ARRAY['NEAR_EXPIRY'::text, 'EXPIRED'::text])) AND batch_id IS NOT NULL AND product_id IS NULL AND storage_id IS NULL AND temperature_log_id IS NULL OR alert_type = 'TEMP_OUT_OF_RANGE'::text AND temperature_log_id IS NOT NULL AND product_id IS NULL AND batch_id IS NULL AND storage_id IS NULL OR alert_type = 'SENSOR_OFFLINE'::text AND storage_id IS NOT NULL AND product_id IS NULL AND batch_id IS NULL AND temperature_log_id IS NULL),
   CONSTRAINT "system_alerts_pkey" PRIMARY KEY (alert_id),
-  CONSTRAINT "system_alerts_temperature_log_id_key" UNIQUE (temperature_log_id)
+  CONSTRAINT "system_alerts_temperature_log_id_key" UNIQUE (temperature_log_id),
+  CONSTRAINT "chk_alert_acknowledgement" CHECK (((status <> 'ACKNOWLEDGED'::text) OR (acknowledged_at IS NOT NULL))),
+  CONSTRAINT "chk_alert_resolution" CHECK (((status <> 'RESOLVED'::text) OR (resolved_at IS NOT NULL))),
+  CONSTRAINT "chk_alert_status" CHECK ((status = ANY (ARRAY['OPEN'::text, 'ACKNOWLEDGED'::text, 'RESOLVED'::text]))),
+  CONSTRAINT "chk_alert_target" CHECK ((((alert_type = 'LOW_STOCK'::text) AND (product_id IS NOT NULL) AND (batch_id IS NULL) AND (storage_id IS NULL) AND (temperature_log_id IS NULL)) OR ((alert_type = ANY (ARRAY['NEAR_EXPIRY'::text, 'EXPIRED'::text])) AND (batch_id IS NOT NULL) AND (product_id IS NULL) AND (storage_id IS NULL) AND (temperature_log_id IS NULL)) OR ((alert_type = 'TEMP_OUT_OF_RANGE'::text) AND (temperature_log_id IS NOT NULL) AND (product_id IS NULL) AND (batch_id IS NULL) AND (storage_id IS NULL)) OR ((alert_type = 'SENSOR_OFFLINE'::text) AND (storage_id IS NOT NULL) AND (product_id IS NULL) AND (batch_id IS NULL) AND (temperature_log_id IS NULL))))
 );
 ALTER TABLE "public"."system_alerts" ENABLE ROW LEVEL SECURITY;
 
@@ -218,17 +227,17 @@ CREATE TABLE "public"."temperature_logs" (
   "min_limit_at_reading" numeric(5,2) NOT NULL,
   "max_limit_at_reading" numeric(5,2) NOT NULL,
   "recorded_at" timestamp with time zone NOT NULL DEFAULT now(),
-  CONSTRAINT "chk_logged_limits" CHECK (min_limit_at_reading < max_limit_at_reading),
   CONSTRAINT "temperature_logs_pkey" PRIMARY KEY (log_id),
-  CONSTRAINT "temperature_logs_reading_key_key" UNIQUE (reading_key)
+  CONSTRAINT "temperature_logs_reading_key_key" UNIQUE (reading_key),
+  CONSTRAINT "chk_logged_limits" CHECK ((min_limit_at_reading < max_limit_at_reading))
 );
 ALTER TABLE "public"."temperature_logs" ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE "public"."units" (
   "unit_id" bigint GENERATED ALWAYS AS IDENTITY NOT NULL,
   "unit_name" text NOT NULL,
-  CONSTRAINT "units_unit_name_check" CHECK (btrim(unit_name) <> ''::text),
-  CONSTRAINT "units_pkey" PRIMARY KEY (unit_id)
+  CONSTRAINT "units_pkey" PRIMARY KEY (unit_id),
+  CONSTRAINT "units_unit_name_check" CHECK ((btrim(unit_name) <> ''::text))
 );
 ALTER TABLE "public"."units" ENABLE ROW LEVEL SECURITY;
 
@@ -240,11 +249,10 @@ CREATE TABLE "public"."users" (
   "status" text NOT NULL DEFAULT 'ACTIVE'::text,
   "created_at" timestamp with time zone NOT NULL DEFAULT now(),
   "supplier_id" bigint,
-  CONSTRAINT "users_role_check" CHECK (role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text, 'SUPPLIER'::text])),
-  CONSTRAINT "users_status_check" CHECK (status = ANY (ARRAY['ACTIVE'::text, 'INACTIVE'::text])),
-  CONSTRAINT "users_supplier_role_check" CHECK (role = 'SUPPLIER'::text AND supplier_id IS NOT NULL OR (role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])) AND supplier_id IS NULL),
   CONSTRAINT "users_pkey" PRIMARY KEY (user_id),
-  CONSTRAINT "users_username_key" UNIQUE (username)
+  CONSTRAINT "users_username_key" UNIQUE (username),
+  CONSTRAINT "users_role_check" CHECK ((role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text, 'SUPPLIER'::text]))),
+  CONSTRAINT "users_status_check" CHECK ((status = ANY (ARRAY['ACTIVE'::text, 'INACTIVE'::text])))
 );
 ALTER TABLE "public"."users" ENABLE ROW LEVEL SECURITY;
 
@@ -270,7 +278,9 @@ ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_batch_fke
 ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_created_by_fkey" FOREIGN KEY (created_by) REFERENCES auth.users(id) ON DELETE RESTRICT;
 ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_product_fkey" FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE RESTRICT;
 ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_receipt_fkey" FOREIGN KEY (receipt_id) REFERENCES stock_transactions(movement_id) ON DELETE SET NULL;
+ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_resolution_selected_by_fkey" FOREIGN KEY (resolution_selected_by) REFERENCES auth.users(id) ON DELETE SET NULL;
 ALTER TABLE "public"."supplier_claims" ADD CONSTRAINT "supplier_claims_supplier_fkey" FOREIGN KEY (supplier_id) REFERENCES suppliers(supplier_id) ON DELETE RESTRICT;
+ALTER TABLE "public"."suppliers" ADD CONSTRAINT "suppliers_user_id_fkey" FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE SET NULL;
 ALTER TABLE "public"."system_alerts" ADD CONSTRAINT "system_alerts_batch_id_fkey" FOREIGN KEY (batch_id) REFERENCES inventory_batches(batch_id) ON DELETE RESTRICT;
 ALTER TABLE "public"."system_alerts" ADD CONSTRAINT "system_alerts_product_id_fkey" FOREIGN KEY (product_id) REFERENCES products(product_id) ON DELETE RESTRICT;
 ALTER TABLE "public"."system_alerts" ADD CONSTRAINT "system_alerts_storage_id_fkey" FOREIGN KEY (storage_id) REFERENCES storage_areas(storage_id) ON DELETE RESTRICT;
@@ -287,22 +297,38 @@ CREATE UNIQUE INDEX categories_name_unique ON public.categories USING btree (low
 CREATE INDEX idx_batch_product_expiry ON public.inventory_batches USING btree (product_id, expiry_date);
 CREATE INDEX idx_batch_storage ON public.inventory_batches USING btree (storage_id);
 CREATE INDEX idx_batch_supplier ON public.inventory_batches USING btree (supplier_id);
+CREATE INDEX idx_products_category_id ON public.products USING btree (category_id);
+CREATE INDEX idx_products_unit_id ON public.products USING btree (unit_id);
+CREATE INDEX idx_reorder_history_reorder_id ON public.reorder_history USING btree (reorder_id, id DESC);
 CREATE INDEX csiss_reorders_open_product_idx ON public.reorders USING btree (product_id) WHERE (status <> ALL (ARRAY['RECEIVED'::text, 'REJECTED'::text, 'ADMIN_REJECTED'::text, 'CANCELLED'::text]));
+CREATE INDEX idx_reorders_created_by ON public.reorders USING btree (created_by);
+CREATE INDEX idx_reorders_supplier_id ON public.reorders USING btree (supplier_id);
 CREATE INDEX idx_reports_type_date ON public.reports USING btree (report_type, generated_at DESC);
 CREATE INDEX idx_reports_user ON public.reports USING btree (generated_by);
 CREATE INDEX idx_stock_batch_date ON public.stock_transactions USING btree (batch_id, recorded_at DESC);
 CREATE INDEX idx_stock_user ON public.stock_transactions USING btree (user_id);
+CREATE INDEX idx_supplier_claim_history_changed_by ON public.supplier_claim_history USING btree (changed_by);
 CREATE INDEX idx_supplier_claim_history_claim ON public.supplier_claim_history USING btree (claim_id, changed_at DESC);
 CREATE INDEX idx_supplier_claims_batch ON public.supplier_claims USING btree (batch_id);
 CREATE INDEX idx_supplier_claims_created ON public.supplier_claims USING btree (created_at DESC);
+CREATE INDEX idx_supplier_claims_created_by ON public.supplier_claims USING btree (created_by);
 CREATE INDEX idx_supplier_claims_product ON public.supplier_claims USING btree (product_id);
+CREATE INDEX idx_supplier_claims_receipt_id ON public.supplier_claims USING btree (receipt_id);
+CREATE UNIQUE INDEX idx_supplier_claims_receipt_unique ON public.supplier_claims USING btree (receipt_id) WHERE (receipt_id IS NOT NULL);
+CREATE INDEX idx_supplier_claims_resolution_selected_by ON public.supplier_claims USING btree (resolution_selected_by);
 CREATE INDEX idx_supplier_claims_status ON public.supplier_claims USING btree (status);
 CREATE INDEX idx_supplier_claims_supplier ON public.supplier_claims USING btree (supplier_id);
+CREATE INDEX idx_suppliers_user_id ON public.suppliers USING btree (user_id);
 CREATE INDEX idx_alert_batch ON public.system_alerts USING btree (batch_id);
+CREATE INDEX idx_alert_product ON public.system_alerts USING btree (product_id) WHERE (product_id IS NOT NULL);
 CREATE INDEX idx_alert_storage ON public.system_alerts USING btree (storage_id);
 CREATE INDEX idx_alert_type_status ON public.system_alerts USING btree (alert_type, status);
+CREATE INDEX idx_system_alerts_created_desc ON public.system_alerts USING btree (created_at DESC, alert_id DESC);
+CREATE UNIQUE INDEX uq_alert_active_expiry ON public.system_alerts USING btree (batch_id, alert_type) WHERE ((alert_type = ANY (ARRAY['NEAR_EXPIRY'::text, 'EXPIRED'::text])) AND (status = ANY (ARRAY['OPEN'::text, 'ACKNOWLEDGED'::text])));
+CREATE UNIQUE INDEX uq_alert_active_low_stock ON public.system_alerts USING btree (product_id) WHERE ((alert_type = 'LOW_STOCK'::text) AND (status = ANY (ARRAY['OPEN'::text, 'ACKNOWLEDGED'::text])));
 CREATE INDEX idx_temperature_storage_date ON public.temperature_logs USING btree (storage_id, recorded_at DESC);
 CREATE UNIQUE INDEX units_name_unique ON public.units USING btree (lower(btrim(unit_name)));
+CREATE INDEX idx_users_supplier_id ON public.users USING btree (supplier_id);
 
 -- -----------------------------------------------------------------------------
 -- 4. FUNCTIONS (private & public)
@@ -328,758 +354,2500 @@ BEGIN
 END;
 $function$;
 
+CREATE OR REPLACE FUNCTION public.alerts_acknowledge_all()
+ RETURNS integer
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_role  text;
+    v_count integer;
+BEGIN
+    v_role := public.csiss_inventory_role();
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Only active Staff and Admin accounts can acknowledge alerts';
+    END IF;
+
+    UPDATE public.system_alerts
+    SET status = 'ACKNOWLEDGED',
+        acknowledged_at = now(),
+        resolved_at = NULL
+    WHERE status = 'OPEN';
+
+    GET DIAGNOSTICS v_count = ROW_COUNT;
+    RETURN v_count;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.alerts_acknowledge_all() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.alerts_acknowledge_all() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.alerts_sync_and_list(p_resolved_limit integer DEFAULT 100)
+ RETURNS SETOF system_alerts
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id         uuid;
+    v_role            text;
+    v_today_myt       date;
+    v_resolved_limit  integer;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT u.role::text
+    INTO v_role
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Alerts are restricted to active Staff and Admin accounts';
+    END IF;
+
+    -- Serialize concurrent sync requests within the transaction to prevent race duplicates.
+    PERFORM pg_advisory_xact_lock(739201441);
+
+    v_today_myt := (now() AT TIME ZONE 'Asia/Kuala_Lumpur')::date;
+    v_resolved_limit := LEAST(GREATEST(COALESCE(p_resolved_limit, 100), 0), 500);
+
+    -- A1. Auto-resolve active LOW_STOCK alerts when product is replenished above min_stock_level or deactivated.
+    WITH product_totals AS (
+        SELECT
+            p.product_id,
+            p.is_active,
+            p.min_stock_level,
+            COALESCE(
+                SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END),
+                0
+            ) AS total_qty
+        FROM public.products p
+        LEFT JOIN public.inventory_batches b
+            ON b.product_id = p.product_id
+        GROUP BY p.product_id, p.is_active, p.min_stock_level
+    )
+    UPDATE public.system_alerts a
+    SET status = 'RESOLVED',
+        acknowledged_at = COALESCE(a.acknowledged_at, now()),
+        resolved_at = now()
+    FROM product_totals pt
+    WHERE a.alert_type = 'LOW_STOCK'
+      AND a.status IN ('OPEN', 'ACKNOWLEDGED')
+      AND a.product_id = pt.product_id
+      AND (
+          pt.is_active = false
+          OR pt.min_stock_level <= 0
+          OR pt.total_qty > pt.min_stock_level
+      );
+
+    -- A2. Update active LOW_STOCK alert copy in place when stock numbers change.
+    WITH product_low AS (
+        SELECT
+            p.product_id,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= 0
+                    THEN left('Out of Stock: ' || p.product_name, 100)
+                ELSE left('Low Stock: ' || p.product_name, 100)
+            END AS new_title,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= 0
+                    THEN format(
+                        '%s has 0 %s remaining (minimum stock level: %s %s).',
+                        p.product_name,
+                        p.unit,
+                        pg_catalog.trim_scale(round(p.min_stock_level, 2)),
+                        p.unit
+                    )
+                ELSE format(
+                    '%s has only %s %s remaining across active batches (minimum: %s %s).',
+                    p.product_name,
+                    pg_catalog.trim_scale(round(COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0), 2)),
+                    p.unit,
+                    pg_catalog.trim_scale(round(p.min_stock_level, 2)),
+                    p.unit
+                )
+            END AS new_message
+        FROM public.products p
+        LEFT JOIN public.inventory_batches b
+            ON b.product_id = p.product_id
+        WHERE p.is_active = true
+          AND p.min_stock_level > 0
+        GROUP BY p.product_id, p.product_name, p.unit, p.min_stock_level
+        HAVING COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= p.min_stock_level
+    )
+    UPDATE public.system_alerts a
+    SET title = pl.new_title,
+        message = pl.new_message
+    FROM product_low pl
+    WHERE a.alert_type = 'LOW_STOCK'
+      AND a.status IN ('OPEN', 'ACKNOWLEDGED')
+      AND a.product_id = pl.product_id
+      AND (a.title IS DISTINCT FROM pl.new_title OR a.message IS DISTINCT FROM pl.new_message);
+
+    -- A3. Insert missing LOW_STOCK alerts (respecting 24h manual-resolve cooldown so resolved items don't immediately bounce back).
+    WITH product_low AS (
+        SELECT
+            p.product_id,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= 0
+                    THEN left('Out of Stock: ' || p.product_name, 100)
+                ELSE left('Low Stock: ' || p.product_name, 100)
+            END AS new_title,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= 0
+                    THEN format(
+                        '%s has 0 %s remaining (minimum stock level: %s %s).',
+                        p.product_name,
+                        p.unit,
+                        pg_catalog.trim_scale(round(p.min_stock_level, 2)),
+                        p.unit
+                    )
+                ELSE format(
+                    '%s has only %s %s remaining across active batches (minimum: %s %s).',
+                    p.product_name,
+                    pg_catalog.trim_scale(round(COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0), 2)),
+                    p.unit,
+                    pg_catalog.trim_scale(round(p.min_stock_level, 2)),
+                    p.unit
+                )
+            END AS new_message
+        FROM public.products p
+        LEFT JOIN public.inventory_batches b
+            ON b.product_id = p.product_id
+        WHERE p.is_active = true
+          AND p.min_stock_level > 0
+        GROUP BY p.product_id, p.product_name, p.unit, p.min_stock_level
+        HAVING COALESCE(SUM(CASE WHEN b.quantity_remaining > 0 THEN b.quantity_remaining ELSE 0 END), 0) <= p.min_stock_level
+    )
+    INSERT INTO public.system_alerts (product_id, alert_type, title, message, status)
+    SELECT
+        pl.product_id,
+        'LOW_STOCK',
+        pl.new_title,
+        pl.new_message,
+        'OPEN'
+    FROM product_low pl
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM public.system_alerts a
+        WHERE a.alert_type = 'LOW_STOCK'
+          AND a.product_id = pl.product_id
+          AND (
+              a.status IN ('OPEN', 'ACKNOWLEDGED')
+              OR (a.status = 'RESOLVED' AND a.resolved_at > now() - interval '24 hours')
+          )
+    )
+    ON CONFLICT DO NOTHING;
+
+    -- B1. Auto-resolve active NEAR_EXPIRY / EXPIRED alerts when batch is depleted, product deactivated,
+    --     expiry pushed beyond 7 days, or a NEAR_EXPIRY batch has now graduated to EXPIRED.
+    UPDATE public.system_alerts a
+    SET status = 'RESOLVED',
+        acknowledged_at = COALESCE(a.acknowledged_at, now()),
+        resolved_at = now()
+    FROM public.inventory_batches b
+    JOIN public.products p ON p.product_id = b.product_id
+    WHERE a.alert_type IN ('NEAR_EXPIRY', 'EXPIRED')
+      AND a.status IN ('OPEN', 'ACKNOWLEDGED')
+      AND a.batch_id = b.batch_id
+      AND (
+          b.quantity_remaining <= 0
+          OR p.is_active = false
+          OR (a.alert_type = 'NEAR_EXPIRY' AND (b.expiry_date < v_today_myt OR b.expiry_date > v_today_myt + 7))
+          OR (a.alert_type = 'EXPIRED' AND b.expiry_date >= v_today_myt)
+      );
+
+    -- B2. Update active NEAR_EXPIRY / EXPIRED alert copy in place as days remaining or quantity changes.
+    WITH batch_expiry AS (
+        SELECT
+            b.batch_id,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN 'EXPIRED'
+                ELSE 'NEAR_EXPIRY'
+            END AS calc_type,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN left('Expired Batch: ' || p.product_name, 100)
+                ELSE left('Expiring Soon: ' || p.product_name, 100)
+            END AS new_title,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN
+                    format(
+                        'Batch %s in %s expired on %s (%s). %s %s remaining.',
+                        b.batch_code,
+                        s.storage_name,
+                        to_char(b.expiry_date, 'DD Mon YYYY'),
+                        CASE
+                            WHEN (v_today_myt - b.expiry_date) = 1 THEN 'expired 1 day ago'
+                            ELSE format('expired %s days ago', (v_today_myt - b.expiry_date))
+                        END,
+                        pg_catalog.trim_scale(round(b.quantity_remaining, 2)),
+                        p.unit
+                    )
+                ELSE
+                    format(
+                        'Batch %s in %s expires on %s (%s). %s %s remaining.',
+                        b.batch_code,
+                        s.storage_name,
+                        to_char(b.expiry_date, 'DD Mon YYYY'),
+                        CASE
+                            WHEN (b.expiry_date - v_today_myt) = 0 THEN 'expires today'
+                            WHEN (b.expiry_date - v_today_myt) = 1 THEN 'expires tomorrow'
+                            ELSE format('expires in %s days', (b.expiry_date - v_today_myt))
+                        END,
+                        pg_catalog.trim_scale(round(b.quantity_remaining, 2)),
+                        p.unit
+                    )
+            END AS new_message
+        FROM public.inventory_batches b
+        JOIN public.products p ON p.product_id = b.product_id
+        JOIN public.storage_areas s ON s.storage_id = b.storage_id
+        WHERE b.quantity_remaining > 0
+          AND p.is_active = true
+          AND b.expiry_date <= v_today_myt + 7
+    )
+    UPDATE public.system_alerts a
+    SET title = be.new_title,
+        message = be.new_message
+    FROM batch_expiry be
+    WHERE a.batch_id = be.batch_id
+      AND a.alert_type = be.calc_type
+      AND a.status IN ('OPEN', 'ACKNOWLEDGED')
+      AND (a.title IS DISTINCT FROM be.new_title OR a.message IS DISTINCT FROM be.new_message);
+
+    -- B3. Insert missing NEAR_EXPIRY / EXPIRED alerts (respecting 24h cooldown per batch + alert_type).
+    WITH batch_expiry AS (
+        SELECT
+            b.batch_id,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN 'EXPIRED'
+                ELSE 'NEAR_EXPIRY'
+            END AS calc_type,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN left('Expired Batch: ' || p.product_name, 100)
+                ELSE left('Expiring Soon: ' || p.product_name, 100)
+            END AS new_title,
+            CASE
+                WHEN b.expiry_date < v_today_myt THEN
+                    format(
+                        'Batch %s in %s expired on %s (%s). %s %s remaining.',
+                        b.batch_code,
+                        s.storage_name,
+                        to_char(b.expiry_date, 'DD Mon YYYY'),
+                        CASE
+                            WHEN (v_today_myt - b.expiry_date) = 1 THEN 'expired 1 day ago'
+                            ELSE format('expired %s days ago', (v_today_myt - b.expiry_date))
+                        END,
+                        pg_catalog.trim_scale(round(b.quantity_remaining, 2)),
+                        p.unit
+                    )
+                ELSE
+                    format(
+                        'Batch %s in %s expires on %s (%s). %s %s remaining.',
+                        b.batch_code,
+                        s.storage_name,
+                        to_char(b.expiry_date, 'DD Mon YYYY'),
+                        CASE
+                            WHEN (b.expiry_date - v_today_myt) = 0 THEN 'expires today'
+                            WHEN (b.expiry_date - v_today_myt) = 1 THEN 'expires tomorrow'
+                            ELSE format('expires in %s days', (b.expiry_date - v_today_myt))
+                        END,
+                        pg_catalog.trim_scale(round(b.quantity_remaining, 2)),
+                        p.unit
+                    )
+            END AS new_message
+        FROM public.inventory_batches b
+        JOIN public.products p ON p.product_id = b.product_id
+        JOIN public.storage_areas s ON s.storage_id = b.storage_id
+        WHERE b.quantity_remaining > 0
+          AND p.is_active = true
+          AND b.expiry_date <= v_today_myt + 7
+    )
+    INSERT INTO public.system_alerts (batch_id, alert_type, title, message, status)
+    SELECT
+        be.batch_id,
+        be.calc_type,
+        be.new_title,
+        be.new_message,
+        'OPEN'
+    FROM batch_expiry be
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM public.system_alerts a
+        WHERE a.batch_id = be.batch_id
+          AND a.alert_type = be.calc_type
+          AND (
+              a.status IN ('OPEN', 'ACKNOWLEDGED')
+              OR (a.status = 'RESOLVED' AND a.resolved_at > now() - interval '24 hours')
+          )
+    )
+    ON CONFLICT DO NOTHING;
+
+    -- C. Return ALL open/acknowledged alerts plus the latest N resolved alerts, sorted predictably.
+    RETURN QUERY
+    SELECT combined.*
+    FROM (
+        (
+            SELECT a.*
+            FROM public.system_alerts a
+            WHERE a.status IN ('OPEN', 'ACKNOWLEDGED')
+        )
+        UNION ALL
+        (
+            SELECT a.*
+            FROM public.system_alerts a
+            WHERE a.status = 'RESOLVED'
+            ORDER BY a.resolved_at DESC NULLS LAST, a.created_at DESC, a.alert_id DESC
+            LIMIT v_resolved_limit
+        )
+    ) combined
+    ORDER BY
+        CASE combined.status
+            WHEN 'OPEN' THEN 0
+            WHEN 'ACKNOWLEDGED' THEN 1
+            ELSE 2
+        END ASC,
+        combined.created_at DESC,
+        combined.alert_id DESC;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.alerts_sync_and_list(p_resolved_limit integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.alerts_sync_and_list(p_resolved_limit integer) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text)
+ RETURNS system_alerts
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_role    text;
+    v_action  text;
+    v_alert   public.system_alerts;
+    v_updated public.system_alerts;
+BEGIN
+    v_role := public.csiss_inventory_role();
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Only active Staff and Admin accounts can update alerts';
+    END IF;
+
+    v_action := upper(btrim(COALESCE(p_action, '')));
+    IF v_action NOT IN ('ACKNOWLEDGE', 'RESOLVE') THEN
+        RAISE EXCEPTION 'Invalid alert action: %', COALESCE(p_action, '');
+    END IF;
+
+    SELECT a.*
+    INTO v_alert
+    FROM public.system_alerts a
+    WHERE a.alert_id = p_alert_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Alert not found';
+    END IF;
+
+    IF v_action = 'ACKNOWLEDGE' THEN
+        IF v_alert.status = 'RESOLVED' THEN
+            RAISE EXCEPTION 'Resolved alerts cannot be acknowledged';
+        END IF;
+
+        IF v_alert.status = 'ACKNOWLEDGED' THEN
+            RETURN v_alert;
+        END IF;
+
+        UPDATE public.system_alerts
+        SET status = 'ACKNOWLEDGED',
+            acknowledged_at = now(),
+            resolved_at = NULL
+        WHERE alert_id = p_alert_id
+        RETURNING * INTO v_updated;
+
+        RETURN v_updated;
+    END IF;
+
+    -- v_action = 'RESOLVE'
+    IF v_alert.status = 'RESOLVED' THEN
+        RETURN v_alert;
+    END IF;
+
+    IF v_alert.alert_type = 'TEMP_OUT_OF_RANGE' AND v_alert.status = 'OPEN' THEN
+        RAISE EXCEPTION 'Temperature alerts must be acknowledged before resolving.';
+    END IF;
+
+    UPDATE public.system_alerts
+    SET status = 'RESOLVED',
+        acknowledged_at = COALESCE(v_alert.acknowledged_at, now()),
+        resolved_at = now()
+    WHERE alert_id = p_alert_id
+    RETURNING * INTO v_updated;
+
+    RETURN v_updated;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.alerts_update_status(p_alert_id bigint, p_action text) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.check_sensor_offline()
  RETURNS void
  LANGUAGE plpgsql
  SET search_path TO ''
-AS $function$
-begin
-  insert into public.system_alerts (storage_id, alert_type, title, message)
-  select s.storage_id,
-         'SENSOR_OFFLINE',
-         'Temperature Sensor Offline',
-         format('No temperature reading received from %s for more than 3 minutes.', s.storage_name)
-  from public.storage_areas s
-  cross join lateral (
-    select max(l.recorded_at) as last_reading
-    from public.temperature_logs l
-    where l.storage_id = s.storage_id
-  ) r
-  where s.is_active
-    and r.last_reading < now() - interval '3 minutes'
-    and not exists (
-      select 1
-      from public.system_alerts a
-      where a.alert_type = 'SENSOR_OFFLINE'
-        and a.storage_id = s.storage_id
-        and a.created_at > r.last_reading
-    );
-end;
+AS $function$
+BEGIN
+    INSERT INTO public.system_alerts (storage_id, alert_type, title, message)
+    SELECT
+        s.storage_id,
+        'SENSOR_OFFLINE',
+        'Temperature Sensor Offline',
+        CASE
+            WHEN r.last_reading IS NULL THEN
+                format('No temperature reading has been received from %s yet.', s.storage_name)
+            ELSE
+                format('No temperature reading received from %s for more than 3 minutes.', s.storage_name)
+        END
+    FROM public.storage_areas s
+    CROSS JOIN LATERAL (
+        SELECT max(l.recorded_at) AS last_reading
+        FROM public.temperature_logs l
+        WHERE l.storage_id = s.storage_id
+    ) r
+    WHERE s.is_active = true
+      AND (
+          r.last_reading IS NULL
+          OR r.last_reading < now() - interval '3 minutes'
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM public.system_alerts a
+          WHERE a.alert_type = 'SENSOR_OFFLINE'
+            AND a.storage_id = s.storage_id
+            AND (
+                a.status IN ('OPEN', 'ACKNOWLEDGED')
+                OR (r.last_reading IS NOT NULL AND a.created_at > r.last_reading)
+            )
+      );
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.check_sensor_offline() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.check_sensor_offline() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.csiss_check_product_write_role()
  RETURNS trigger
  LANGUAGE plpgsql
  SET search_path TO ''
-AS $function$
-DECLARE
-    v_role text;
-    v_editable text[] := ARRAY[
-        'product_name', 'category', 'category_id', 'unit', 'unit_id',
-        'description', 'image_path'
-    ];
-BEGIN
-    -- Keep SQL editor, migrations and trusted service-role operations working.
-    IF current_user NOT IN ('authenticated', 'anon') THEN
-        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-        RETURN NEW;
-    END IF;
-
-    IF current_user = 'anon' THEN
-        RAISE EXCEPTION 'Please sign in.' USING ERRCODE = '42501';
-    END IF;
-    v_role := public.csiss_inventory_role();
-
-    IF v_role = 'ADMIN' THEN
-        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
-        RETURN NEW;
-    END IF;
-
-    IF v_role = 'STAFF' THEN
-        IF TG_OP = 'INSERT' THEN
-            IF NEW.is_active IS TRUE AND NEW.min_stock_level = 0 THEN
-                RETURN NEW;
-            END IF;
-        ELSIF TG_OP = 'UPDATE' THEN
-            IF OLD.is_active IS TRUE
-                AND (to_jsonb(NEW) - v_editable) = (to_jsonb(OLD) - v_editable) THEN
-                RETURN NEW;
-            END IF;
-        END IF;
-    END IF;
-
-    RAISE EXCEPTION 'This product change requires an active Admin account.'
-        USING ERRCODE = '42501';
-END;
+AS $function$
+DECLARE
+    v_role text;
+    v_editable text[] := ARRAY[
+        'product_name', 'category', 'category_id', 'unit', 'unit_id',
+        'description', 'image_path'
+    ];
+BEGIN
+    -- Keep SQL editor, migrations and trusted service-role operations working.
+    IF current_user NOT IN ('authenticated', 'anon') THEN
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+    END IF;
+
+    IF current_user = 'anon' THEN
+        RAISE EXCEPTION 'Please sign in.' USING ERRCODE = '42501';
+    END IF;
+    v_role := public.csiss_inventory_role();
+
+    IF v_role = 'ADMIN' THEN
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+    END IF;
+
+    IF v_role = 'STAFF' THEN
+        IF TG_OP = 'INSERT' THEN
+            IF NEW.is_active IS TRUE AND NEW.min_stock_level = 0 THEN
+                RETURN NEW;
+            END IF;
+        ELSIF TG_OP = 'UPDATE' THEN
+            IF OLD.is_active IS TRUE
+                AND (to_jsonb(NEW) - v_editable) = (to_jsonb(OLD) - v_editable) THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+    END IF;
+
+    RAISE EXCEPTION 'This product change requires an active Admin account.'
+        USING ERRCODE = '42501';
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.csiss_check_product_write_role() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.csiss_check_product_write_role() TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_role text;
+    v_action text := lower(btrim(coalesce(p_action, '')));
+    v_product_id bigint;
+    v_remaining numeric;
+    v_has_history boolean;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required.' USING ERRCODE = '42501';
+    END IF;
+
+    v_role := public.csiss_inventory_role();
+    IF v_role IS DISTINCT FROM 'ADMIN' THEN
+        RAISE EXCEPTION 'Only active administrators can archive, restore, or delete products.'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF v_action NOT IN ('archive', 'restore', 'delete') THEN
+        RAISE EXCEPTION 'Unsupported product action: %', coalesce(p_action, '');
+    END IF;
+
+    SELECT p.product_id
+    INTO v_product_id
+    FROM public.products p
+    WHERE p.product_id = p_product_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Product not found.';
+    END IF;
+
+    IF v_action = 'archive' THEN
+        SELECT coalesce(sum(b.quantity_remaining), 0)
+        INTO v_remaining
+        FROM public.inventory_batches b
+        WHERE b.product_id = p_product_id;
+
+        IF v_remaining > 0 THEN
+            RAISE EXCEPTION 'Clear remaining stock before archiving this product.';
+        END IF;
+
+        UPDATE public.products
+        SET is_active = false
+        WHERE product_id = p_product_id;
+
+    ELSIF v_action = 'restore' THEN
+        UPDATE public.products
+        SET is_active = true
+        WHERE product_id = p_product_id;
+
+    ELSIF v_action = 'delete' THEN
+        SELECT (
+            EXISTS (SELECT 1 FROM public.inventory_batches b WHERE b.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.reorders r WHERE r.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.supplier_claims c WHERE c.product_id = p_product_id)
+            OR EXISTS (SELECT 1 FROM public.system_alerts a WHERE a.product_id = p_product_id)
+        )
+        INTO v_has_history;
+
+        IF v_has_history THEN
+            RAISE EXCEPTION 'This product has linked batches, reorders, claims, or alerts and cannot be deleted. Archive it instead.';
+        END IF;
+
+        DELETE FROM public.products
+        WHERE product_id = p_product_id;
+    END IF;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.csiss_inventory_product_action(p_product_id bigint, p_action text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.csiss_inventory_role()
  RETURNS text
  LANGUAGE sql
  STABLE SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-    SELECT u.role::text
-    FROM public.users AS u
-    WHERE u.user_id = auth.uid() AND u.status = 'ACTIVE'
+AS $function$
+    SELECT u.role::text
+    FROM public.users AS u
+    WHERE u.user_id = auth.uid() AND u.status = 'ACTIVE'
 $function$;
+REVOKE ALL ON FUNCTION public.csiss_inventory_role() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.csiss_inventory_role() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.enforce_temp_alert_status_change()
  RETURNS trigger
  LANGUAGE plpgsql
  SET search_path TO ''
-AS $function$
-BEGIN
-    -- Leave other modules' alert types unchanged.
-    IF OLD.alert_type <> 'TEMP_OUT_OF_RANGE' THEN
-        RETURN NEW;
-    END IF;
-
-    IF OLD.status = 'OPEN'
-       AND NEW.status = 'ACKNOWLEDGED' THEN
-
-        NEW.acknowledged_at := now();
-        NEW.resolved_at := NULL;
-
-    ELSIF OLD.status = 'ACKNOWLEDGED'
-          AND NEW.status = 'RESOLVED' THEN
-
-        NEW.acknowledged_at := OLD.acknowledged_at;
-        NEW.resolved_at := now();
-
-    ELSE
-        RAISE EXCEPTION
-            'Invalid temperature alert transition: % to %',
-            OLD.status, NEW.status;
-    END IF;
-
-    RETURN NEW;
-END;
+AS $function$
+BEGIN
+    -- Leave other modules' alert types unchanged.
+    IF OLD.alert_type <> 'TEMP_OUT_OF_RANGE' THEN
+        RETURN NEW;
+    END IF;
+
+    IF OLD.status = 'OPEN'
+       AND NEW.status = 'ACKNOWLEDGED' THEN
+
+        NEW.acknowledged_at := now();
+        NEW.resolved_at := NULL;
+
+    ELSIF OLD.status = 'ACKNOWLEDGED'
+          AND NEW.status = 'RESOLVED' THEN
+
+        NEW.acknowledged_at := OLD.acknowledged_at;
+        NEW.resolved_at := now();
+
+    ELSE
+        RAISE EXCEPTION
+            'Invalid temperature alert transition: % to %',
+            OLD.status, NEW.status;
+    END IF;
+
+    RETURN NEW;
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.enforce_temp_alert_status_change() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.enforce_temp_alert_status_change() TO anon, authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.generate_supplier_claim_code()
  RETURNS trigger
  LANGUAGE plpgsql
-AS $function$
-BEGIN
-    IF NEW.claim_code IS NULL OR TRIM(NEW.claim_code) = '' THEN
-        NEW.claim_code := 'CLM-' || TO_CHAR(NOW(), 'YYYY') || '-' || LPAD(NEXTVAL('public.supplier_claim_code_seq')::TEXT, 5, '0');
-    END IF;
-    NEW.updated_at := NOW();
-    RETURN NEW;
-END;
+ SET search_path TO ''
+AS $function$
+BEGIN
+    IF NEW.claim_code IS NULL OR TRIM(NEW.claim_code) = '' THEN
+        NEW.claim_code := 'CLM-' || TO_CHAR(NOW(), 'YYYY') || '-' || LPAD(NEXTVAL('public.supplier_claim_code_seq')::TEXT, 5, '0');
+    END IF;
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.generate_supplier_claim_code() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.generate_supplier_claim_code() TO service_role;
 
 CREATE OR REPLACE FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric)
  RETURNS TABLE(saved_log_id bigint, temperature_status text, alert_created boolean, is_duplicate boolean)
  LANGUAGE plpgsql
  SET search_path TO ''
-AS $function$
-declare
-  v_min numeric(5,2);
-  v_max numeric(5,2);
-  v_temp numeric(5,2);
-  v_log_id bigint;
-  v_abnormal boolean;
-  v_alert_created boolean := false;
-begin
-  if p_reading_key is null or p_reading_key !~ '^[A-Za-z0-9_-]{1,80}$' then
-    raise exception 'Invalid reading key';
-  end if;
-
-  if p_temperature is null or p_temperature < -55 or p_temperature > 125 then
-    raise exception 'Invalid temperature';
-  end if;
-
-  select s.min_temperature, s.max_temperature
-    into v_min, v_max
-  from public.storage_areas s
-  where s.storage_id = p_storage_id and s.is_active = true;
-
-  if not found then
-    raise exception 'Storage area not found';
-  end if;
-
-  v_temp := round(p_temperature, 2);
-
-  insert into public.temperature_logs
-    (storage_id, reading_key, temperature, min_limit_at_reading, max_limit_at_reading)
-  values (p_storage_id, p_reading_key, v_temp, v_min, v_max)
-  on conflict (reading_key) do nothing
-  returning log_id into v_log_id;
-
-  if v_log_id is null then
-    return query select null::bigint, 'DUPLICATE'::text, false, true;
-    return;
-  end if;
-
-  -- A reading arrived, so any open "sensor offline" alert is over (used in step 3)
-  update public.system_alerts a
-     set status = 'RESOLVED',
-         acknowledged_at = coalesce(a.acknowledged_at, now()),
-         resolved_at = now()
-   where a.alert_type = 'SENSOR_OFFLINE'
-     and a.storage_id = p_storage_id
-     and a.status in ('OPEN', 'ACKNOWLEDGED');
-
-  v_abnormal := v_temp < v_min or v_temp > v_max;
-
-  -- One alert per incident: skip if this area already has an unresolved one
-  if v_abnormal and not exists (
-    select 1
-    from public.system_alerts a
-    join public.temperature_logs l on l.log_id = a.temperature_log_id
-    where a.alert_type = 'TEMP_OUT_OF_RANGE'
-      and a.status in ('OPEN', 'ACKNOWLEDGED')
-      and l.storage_id = p_storage_id
-  ) then
-    insert into public.system_alerts (temperature_log_id, alert_type, title, message)
-    values (
-      v_log_id, 'TEMP_OUT_OF_RANGE', 'Abnormal Cold Storage Temperature',
-      format('Temperature %s C is outside the range %s C to %s C', v_temp, v_min, v_max)
-    );
-    v_alert_created := true;
-  end if;
-
-  return query
-  select v_log_id,
-         case when v_abnormal then 'ABNORMAL' else 'NORMAL' end::text,
-         v_alert_created,
-         false;
-end;
+AS $function$
+declare
+  v_min numeric(5,2);
+  v_max numeric(5,2);
+  v_temp numeric(5,2);
+  v_log_id bigint;
+  v_abnormal boolean;
+  v_alert_created boolean := false;
+begin
+  if p_reading_key is null or p_reading_key !~ '^[A-Za-z0-9_-]{1,80}$' then
+    raise exception 'Invalid reading key';
+  end if;
+
+  if p_temperature is null or p_temperature < -55 or p_temperature > 125 then
+    raise exception 'Invalid temperature';
+  end if;
+
+  select s.min_temperature, s.max_temperature
+    into v_min, v_max
+  from public.storage_areas s
+  where s.storage_id = p_storage_id and s.is_active = true;
+
+  if not found then
+    raise exception 'Storage area not found';
+  end if;
+
+  v_temp := round(p_temperature, 2);
+
+  insert into public.temperature_logs
+    (storage_id, reading_key, temperature, min_limit_at_reading, max_limit_at_reading)
+  values (p_storage_id, p_reading_key, v_temp, v_min, v_max)
+  on conflict (reading_key) do nothing
+  returning log_id into v_log_id;
+
+  if v_log_id is null then
+    return query select null::bigint, 'DUPLICATE'::text, false, true;
+    return;
+  end if;
+
+  -- A reading arrived, so any open "sensor offline" alert is over (used in step 3)
+  update public.system_alerts a
+     set status = 'RESOLVED',
+         acknowledged_at = coalesce(a.acknowledged_at, now()),
+         resolved_at = now()
+   where a.alert_type = 'SENSOR_OFFLINE'
+     and a.storage_id = p_storage_id
+     and a.status in ('OPEN', 'ACKNOWLEDGED');
+
+  v_abnormal := v_temp < v_min or v_temp > v_max;
+
+  -- One alert per incident: skip if this area already has an unresolved one
+  if v_abnormal and not exists (
+    select 1
+    from public.system_alerts a
+    join public.temperature_logs l on l.log_id = a.temperature_log_id
+    where a.alert_type = 'TEMP_OUT_OF_RANGE'
+      and a.status in ('OPEN', 'ACKNOWLEDGED')
+      and l.storage_id = p_storage_id
+  ) then
+    insert into public.system_alerts (temperature_log_id, alert_type, title, message)
+    values (
+      v_log_id, 'TEMP_OUT_OF_RANGE', 'Abnormal Cold Storage Temperature',
+      format('Temperature %s C is outside the range %s C to %s C', v_temp, v_min, v_max)
+    );
+    v_alert_created := true;
+  end if;
+
+  return query
+  select v_log_id,
+         case when v_abnormal then 'ABNORMAL' else 'NORMAL' end::text,
+         v_alert_created,
+         false;
+end;
 $function$;
+REVOKE ALL ON FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.ingest_temperature(p_storage_id bigint, p_reading_key text, p_temperature numeric) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_actor()
  RETURNS TABLE(user_id uuid, role text, supplier_id bigint)
  LANGUAGE sql
  STABLE SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-  select u.user_id, u.role, u.supplier_id
-  from public.users u
-  where u.user_id = auth.uid() and u.status = 'ACTIVE';
+AS $function$
+    SELECT
+        u.user_id,
+        u.role,
+        COALESCE(
+            u.supplier_id,
+            (SELECT s.supplier_id FROM public.suppliers s WHERE s.user_id = u.user_id LIMIT 1)
+        ) AS supplier_id
+    FROM public.users u
+    WHERE u.user_id = auth.uid()
+      AND u.status = 'ACTIVE';
 $function$;
+REVOKE ALL ON FUNCTION public.reorder_actor() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_actor() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_add_supplier(p_name text)
  RETURNS void
  LANGUAGE plpgsql
  SET search_path TO ''
-AS $function$
-begin
-  raise exception 'Add new suppliers through Supplier Management, then refresh Reorder.';
+AS $function$
+begin
+  raise exception 'Add new suppliers through Supplier Management, then refresh Reorder.';
 end $function$;
+REVOKE ALL ON FUNCTION public.reorder_add_supplier(p_name text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_add_supplier(p_name text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_options()
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-declare actor record;
-begin
-  select * into actor from public.reorder_actor();
-  if not found then raise exception 'Reorder access has not been assigned'; end if;
-  return jsonb_build_object('role', actor.role, 'userId', actor.user_id,
-    'products', coalesce((select jsonb_agg(jsonb_build_object('id', p.product_id, 'name', p.product_name, 'unit', p.unit, 'active', p.is_active,
-      'previousSupplierIds', case when actor.role in ('ADMIN', 'STAFF') then coalesce(
-        (select jsonb_agg(distinct b.supplier_id)
-         from public.inventory_batches b
-         where b.product_id = p.product_id and b.supplier_id is not null), '[]'::jsonb)
-        else '[]'::jsonb end) order by p.product_name)
-      from public.products p where actor.role <> 'SUPPLIER' or exists (
-        select 1 from public.reorders r where r.product_id = p.product_id and r.supplier_id = actor.supplier_id and r.released_to_supplier)), '[]'::jsonb),
-    'suppliers', coalesce((select jsonb_agg(jsonb_build_object('id', s.supplier_id, 'name', s.supplier_name) order by s.supplier_name)
-      from public.suppliers s where actor.role <> 'SUPPLIER' or s.supplier_id = actor.supplier_id), '[]'::jsonb));
-end $function$;
+AS $function$
+DECLARE
+    actor record;
+BEGIN
+    SELECT * INTO actor FROM public.reorder_actor();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Reorder access has not been assigned';
+    END IF;
+
+    RETURN jsonb_build_object(
+        'role', actor.role,
+        'userId', actor.user_id,
+        'products', COALESCE((
+            SELECT jsonb_agg(
+                jsonb_build_object(
+                    'id', p.product_id,
+                    'name', p.product_name,
+                    'unit', COALESCE(p.unit, ''),
+                    'active', COALESCE(p.is_active, true),
+                    'previousSupplierIds', CASE
+                        WHEN actor.role IN ('ADMIN', 'STAFF') THEN COALESCE((
+                            SELECT jsonb_agg(DISTINCT b.supplier_id)
+                            FROM public.inventory_batches b
+                            WHERE b.product_id = p.product_id
+                              AND b.supplier_id IS NOT NULL
+                        ), '[]'::jsonb)
+                        ELSE '[]'::jsonb
+                    END
+                ) ORDER BY p.product_name
+            )
+            FROM public.products p
+            WHERE actor.role <> 'SUPPLIER'
+               OR (
+                   actor.supplier_id IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1 FROM public.reorders r
+                       WHERE r.product_id = p.product_id
+                         AND r.supplier_id = actor.supplier_id
+                         AND r.released_to_supplier
+                   )
+               )
+        ), '[]'::jsonb),
+        'suppliers', COALESCE((
+            SELECT jsonb_agg(
+                jsonb_build_object(
+                    'id', s.supplier_id,
+                    'name', s.supplier_name,
+                    'active', COALESCE(s.is_active, true)
+                ) ORDER BY s.supplier_name
+            )
+            FROM public.suppliers s
+            WHERE actor.role <> 'SUPPLIER'
+               OR (actor.supplier_id IS NOT NULL AND s.supplier_id = actor.supplier_id)
+        ), '[]'::jsonb),
+        'receipts', CASE
+            WHEN actor.role IN ('ADMIN', 'STAFF') THEN COALESCE((
+                SELECT jsonb_agg(
+                    jsonb_build_object(
+                        'movementId', t.movement_id,
+                        'batchId', t.batch_id,
+                        'batchCode', b.batch_code,
+                        'productId', b.product_id,
+                        'supplierId', b.supplier_id,
+                        'quantity', t.quantity,
+                        'referenceCode', t.reference_code,
+                        'recordedAt', t.recorded_at
+                    ) ORDER BY t.recorded_at DESC
+                )
+                FROM public.stock_transactions t
+                JOIN public.inventory_batches b ON b.batch_id = t.batch_id
+                WHERE t.transaction_type = 'IN'
+                  AND t.reason = 'PURCHASE_RECEIPT'
+                  AND b.supplier_id IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.reorders r
+                      WHERE r.receipt_id = t.movement_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM public.supplier_claims sc
+                      WHERE sc.receipt_id = t.movement_id
+                  )
+            ), '[]'::jsonb)
+            ELSE '[]'::jsonb
+        END
+    );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reorder_options() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_options() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_requester(p_reorder_id bigint)
  RETURNS jsonb
  LANGUAGE sql
  STABLE SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-    select jsonb_build_object(
-        'name', (
-            select coalesce(
-                nullif(btrim(to_jsonb(u)->>'full_name'), ''),
-                nullif(btrim(to_jsonb(u)->>'fullName'), ''),
-                nullif(btrim(to_jsonb(u)->>'name'), '')
-            )
-            from public.reorders r
-            join public.users u on u.user_id = r.created_by
-            where r.id = p_reorder_id
-              and exists (
-                  select 1 from public.reorder_actor() a
-                  where a.role in ('ADMIN', 'STAFF')
-              )
-        )
-    );
+AS $function$
+    select jsonb_build_object(
+        'name', (
+            select coalesce(
+                nullif(btrim(to_jsonb(u)->>'full_name'), ''),
+                nullif(btrim(to_jsonb(u)->>'fullName'), ''),
+                nullif(btrim(to_jsonb(u)->>'name'), '')
+            )
+            from public.reorders r
+            join public.users u on u.user_id = r.created_by
+            where r.id = p_reorder_id
+              and exists (
+                  select 1 from public.reorder_actor() a
+                  where a.role in ('ADMIN', 'STAFF')
+              )
+        )
+    );
 $function$;
+REVOKE ALL ON FUNCTION public.reorder_requester(p_reorder_id bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_requester(p_reorder_id bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text)
  RETURNS bigint
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-declare
-  v_id bigint;
-  v_status text;
-  v_role text;
-begin
-  select role into v_role from public.reorder_actor();
-  if v_role is null or v_role not in ('ADMIN', 'STAFF') then
-    raise exception 'Only Admin or Staff can save reorders';
-  end if;
-  if not exists (select 1 from public.products where product_id = p_product and is_active) then
-    raise exception 'Choose an active product';
-  end if;
-  if p_id is null then
-    v_status := case when v_role = 'ADMIN' then 'PENDING' else 'PENDING_APPROVAL' end;
-    insert into public.reorders(product_id,supplier_id,quantity,expected_delivery,reference,notes,status,released_to_supplier)
-    values(p_product,p_supplier,p_quantity,p_date,coalesce(p_reference,''),coalesce(p_notes,''),v_status,v_role = 'ADMIN') returning id into v_id;
-  else
-    update public.reorders set product_id=p_product,supplier_id=p_supplier,quantity=p_quantity,
-      expected_delivery=p_date,reference=coalesce(p_reference,''),notes=coalesce(p_notes,'')
-    where id=p_id and (
-      (v_role = 'ADMIN' and status in ('PENDING_APPROVAL','PENDING'))
-      or (v_role = 'STAFF' and status = 'PENDING_APPROVAL' and created_by = auth.uid())
-    )
-    returning id, status into v_id, v_status;
-    if not found then raise exception 'Only your own pending request can be edited as Staff'; end if;
-  end if;
-  insert into public.reorder_history(reorder_id,status,note)
-  values(v_id,v_status,case when p_id is null then 'Request submitted' else 'Request edited' end);
-  return v_id;
+AS $function$
+declare
+  v_id bigint;
+  v_status text;
+  v_role text;
+begin
+  select role into v_role from public.reorder_actor();
+  if v_role is null or v_role not in ('ADMIN', 'STAFF') then
+    raise exception 'Only Admin or Staff can save reorders';
+  end if;
+  if not exists (select 1 from public.products where product_id = p_product and is_active) then
+    raise exception 'Choose an active product';
+  end if;
+  if p_id is null then
+    v_status := case when v_role = 'ADMIN' then 'PENDING' else 'PENDING_APPROVAL' end;
+    insert into public.reorders(product_id,supplier_id,quantity,expected_delivery,reference,notes,status,released_to_supplier)
+    values(p_product,p_supplier,p_quantity,p_date,coalesce(p_reference,''),coalesce(p_notes,''),v_status,v_role = 'ADMIN') returning id into v_id;
+  else
+    update public.reorders set product_id=p_product,supplier_id=p_supplier,quantity=p_quantity,
+      expected_delivery=p_date,reference=coalesce(p_reference,''),notes=coalesce(p_notes,'')
+    where id=p_id and (
+      (v_role = 'ADMIN' and status in ('PENDING_APPROVAL','PENDING'))
+      or (v_role = 'STAFF' and status = 'PENDING_APPROVAL' and created_by = auth.uid())
+    )
+    returning id, status into v_id, v_status;
+    if not found then raise exception 'Only your own pending request can be edited as Staff'; end if;
+  end if;
+  insert into public.reorder_history(reorder_id,status,note)
+  values(v_id,v_status,case when p_id is null then 'Request submitted' else 'Request edited' end);
+  return v_id;
 end $function$;
+REVOKE ALL ON FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_save(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text)
  RETURNS bigint
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-declare
-  v_id bigint;
-  v_status text;
-  v_role text;
-  v_previous public.reorders;
-  v_reason text := coalesce(btrim(p_reason), '');
-  v_note text;
-begin
-  select role into v_role from public.reorder_actor();
-  if v_role is null or v_role not in ('ADMIN', 'STAFF') then
-    raise exception 'Only Admin or Staff can save reorders';
-  end if;
-  if p_priority is null or p_priority not in ('NORMAL', 'URGENT') then
-    raise exception 'Choose a valid priority';
-  end if;
-  if p_quantity is null or p_quantity <= 0 or p_quantity >= 'Infinity'::numeric then
-    raise exception 'Enter a valid quantity';
-  end if;
-
-  -- Serialize submissions for the same product until the transaction ends.
-  perform 1 from public.products p
-  where p.product_id = p_product and p.is_active
-  for no key update;
-  if not found then
-    raise exception 'Choose an active product';
-  end if;
-
-  if p_id is not null then
-    select * into v_previous from public.reorders where id = p_id for update;
-    if not found or not (
-      (v_role = 'ADMIN' and v_previous.status in ('PENDING_APPROVAL', 'PENDING'))
-      or (v_role = 'STAFF' and v_previous.status = 'PENDING_APPROVAL'
-          and v_previous.created_by = auth.uid())
-    ) then
-      raise exception 'This reorder can no longer be edited by your account';
-    end if;
-  end if;
-
-  if p_id is null or v_previous.product_id is distinct from p_product
-      or v_previous.supplier_id is distinct from p_supplier then
-    if exists (
-      select 1 from public.reorders r
-      where r.product_id = p_product and r.id is distinct from p_id
-        and r.status not in ('RECEIVED', 'REJECTED', 'ADMIN_REJECTED', 'CANCELLED')
-    ) then
-      if v_reason = '' then
-        raise exception 'An active reorder already exists for this product. Refresh and review it before adding another.';
-      end if;
-    else
-      v_reason := '';
-    end if;
-  else
-    v_reason := v_previous.additional_reason;
-  end if;
-
-  if p_id is null then
-    v_status := case when v_role = 'ADMIN' then 'PENDING' else 'PENDING_APPROVAL' end;
-    insert into public.reorders (
-      product_id, supplier_id, quantity, expected_delivery, reference, notes,
-      status, released_to_supplier, created_by_role, priority, additional_reason
-    ) values (
-      p_product, p_supplier, p_quantity, p_date, coalesce(p_reference, ''),
-      coalesce(p_notes, ''), v_status, v_role = 'ADMIN', v_role, p_priority, v_reason
-    ) returning id into v_id;
-    v_note := case when v_role = 'ADMIN' then 'Submitted by Admin and sent to Supplier'
-      else 'Submitted by Staff for Admin approval' end;
-  else
-    update public.reorders set
-      product_id = p_product, supplier_id = p_supplier, quantity = p_quantity,
-      expected_delivery = p_date, reference = coalesce(p_reference, ''), notes = coalesce(p_notes, ''),
-      priority = p_priority, additional_reason = v_reason
-    where id = p_id returning id, status into v_id, v_status;
-    v_note := case when v_previous.priority is distinct from p_priority
-      then 'Priority changed to ' || lower(p_priority) else 'Request edited' end;
-  end if;
-
-  insert into public.reorder_history (reorder_id, status, note)
-  values (v_id, v_status, v_note);
-  return v_id;
-end $function$;
+AS $function$
+DECLARE
+    v_id          bigint;
+    v_status      text;
+    v_role        text;
+    v_previous    public.reorders;
+    v_reason      text := coalesce(btrim(p_reason), '');
+    v_reference   text := coalesce(btrim(p_reference), '');
+    v_notes       text := coalesce(btrim(p_notes), '');
+    v_note        text;
+    v_supp_active boolean;
+BEGIN
+    SELECT role INTO v_role FROM public.reorder_actor();
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Only Admin or Staff can save reorders';
+    END IF;
+
+    IF p_priority IS NULL OR p_priority NOT IN ('NORMAL', 'URGENT') THEN
+        RAISE EXCEPTION 'Choose a valid priority';
+    END IF;
+
+    IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity >= 'Infinity'::numeric THEN
+        RAISE EXCEPTION 'Enter a valid quantity';
+    END IF;
+
+    IF length(v_reference) > 100 THEN
+        RAISE EXCEPTION 'Reference must be 100 characters or fewer';
+    END IF;
+
+    IF length(v_notes) > 1000 THEN
+        RAISE EXCEPTION 'Notes must be 1000 characters or fewer';
+    END IF;
+
+    IF length(v_reason) > 500 THEN
+        RAISE EXCEPTION 'Additional order reason must be 500 characters or fewer';
+    END IF;
+
+    -- Serialize submissions for the same product until the transaction ends.
+    PERFORM 1 FROM public.products p
+    WHERE p.product_id = p_product AND p.is_active
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Choose an active product';
+    END IF;
+
+    IF p_id IS NOT NULL THEN
+        SELECT * INTO v_previous FROM public.reorders WHERE id = p_id FOR UPDATE;
+        IF NOT FOUND OR NOT (
+            (v_role = 'ADMIN' AND v_previous.status IN ('PENDING_APPROVAL', 'PENDING'))
+            OR (v_role = 'STAFF' AND v_previous.status = 'PENDING_APPROVAL'
+                AND v_previous.created_by = auth.uid())
+        ) THEN
+            RAISE EXCEPTION 'This reorder can no longer be edited by your account';
+        END IF;
+    END IF;
+
+    SELECT s.is_active INTO v_supp_active
+    FROM public.suppliers s
+    WHERE s.supplier_id = p_supplier;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Choose a valid supplier';
+    END IF;
+    IF (p_id IS NULL OR v_previous.supplier_id IS DISTINCT FROM p_supplier)
+        AND NOT COALESCE(v_supp_active, false) THEN
+        RAISE EXCEPTION 'Choose an active supplier';
+    END IF;
+
+    IF p_id IS NULL OR v_previous.product_id IS DISTINCT FROM p_product
+        OR v_previous.supplier_id IS DISTINCT FROM p_supplier THEN
+        IF EXISTS (
+            SELECT 1 FROM public.reorders r
+            WHERE r.product_id = p_product AND r.id IS DISTINCT FROM p_id
+              AND r.status NOT IN ('RECEIVED', 'REJECTED', 'ADMIN_REJECTED', 'CANCELLED')
+        ) THEN
+            IF v_reason = '' THEN
+                RAISE EXCEPTION 'An active reorder already exists for this product. Refresh and review it before adding another.';
+            END IF;
+        ELSE
+            v_reason := '';
+        END IF;
+    ELSE
+        v_reason := v_previous.additional_reason;
+    END IF;
+
+    IF p_id IS NULL THEN
+        v_status := CASE WHEN v_role = 'ADMIN' THEN 'PENDING' ELSE 'PENDING_APPROVAL' END;
+        INSERT INTO public.reorders (
+            product_id, supplier_id, quantity, expected_delivery, reference, notes,
+            status, released_to_supplier, created_by_role, priority, additional_reason
+        ) VALUES (
+            p_product, p_supplier, p_quantity, p_date, v_reference,
+            v_notes, v_status, v_role = 'ADMIN', v_role, p_priority, v_reason
+        ) RETURNING id INTO v_id;
+        v_note := CASE
+            WHEN v_role = 'ADMIN' THEN 'Submitted by Admin and sent to Supplier'
+            ELSE 'Submitted by Staff for Admin approval'
+        END;
+    ELSE
+        UPDATE public.reorders SET
+            product_id = p_product,
+            supplier_id = p_supplier,
+            quantity = p_quantity,
+            expected_delivery = p_date,
+            reference = v_reference,
+            notes = v_notes,
+            priority = p_priority,
+            additional_reason = v_reason
+        WHERE id = p_id
+        RETURNING id, status INTO v_id, v_status;
+
+        v_note := CASE
+            WHEN v_previous.priority IS DISTINCT FROM p_priority
+                THEN 'Priority changed to ' || lower(p_priority)
+            ELSE 'Request edited'
+        END;
+    END IF;
+
+    INSERT INTO public.reorder_history (reorder_id, status, note)
+    VALUES (v_id, v_status, v_note);
+
+    RETURN v_id;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_save_v2(p_id bigint, p_product bigint, p_supplier bigint, p_quantity numeric, p_date date, p_reference text, p_notes text, p_priority text, p_reason text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO ''
-AS $function$
-declare actor record;
-declare request public.reorders;
-begin
-  select * into actor from public.reorder_actor();
-  if not found then raise exception 'Reorder access has not been assigned'; end if;
-  select * into request from public.reorders where id=p_id for update;
-  if not found or (actor.role='SUPPLIER' and (actor.supplier_id is distinct from request.supplier_id
-      or not request.released_to_supplier or request.status in ('PENDING_APPROVAL', 'ADMIN_REJECTED'))) then
-    raise exception 'Request unavailable';
-  end if;
-  if actor.role='SUPPLIER' then
-    if not coalesce((request.status='PENDING' and p_status in ('ACCEPTED','REJECTED'))
-      or (request.status='ACCEPTED' and p_status='PREPARING')
-      or (request.status='PREPARING' and p_status='DISPATCHED')
-      or (request.status='DISPATCHED' and p_status='DELIVERED'),false) then
-      raise exception 'Invalid supplier action';
-    end if;
-  elsif actor.role = 'ADMIN' and request.status = 'PENDING_APPROVAL'
-    and p_status in ('APPROVED', 'ADMIN_REJECTED') then
-    if p_status = 'APPROVED' then
-      p_status := 'PENDING';
-      p_note := coalesce(nullif(btrim(p_note), ''), 'Approved by Admin');
-    end if;
-  elsif p_status='CANCELLED' and (
-    (actor.role='ADMIN' and request.status in ('PENDING_APPROVAL','PENDING'))
-    or (request.status='PENDING_APPROVAL' and request.created_by=auth.uid())
-  ) then
-    if coalesce(btrim(p_note),'')='' then raise exception 'Enter a cancellation reason'; end if;
-  elsif p_status='RECEIVED' and request.status='DELIVERED' then
-    if not exists (
-      select 1 from public.stock_transactions t join public.inventory_batches b on b.batch_id=t.batch_id
-      where t.movement_id=p_receipt and t.transaction_type='IN'
-        and t.reason='PURCHASE_RECEIPT' and t.user_id=auth.uid()
-        and b.product_id=request.product_id and b.supplier_id=request.supplier_id
-        and t.quantity=request.quantity
-    ) then raise exception 'Stock In must match the product, supplier and full quantity and be recorded by your account'; end if;
-  else
-    raise exception 'Invalid reorder action';
-  end if;
-  update public.reorders set status=p_status,
-    released_to_supplier = released_to_supplier or p_status = 'PENDING',
-    receipt_id=case when p_status='RECEIVED' then p_receipt else receipt_id end where id=p_id;
-  insert into public.reorder_history(reorder_id,status,note) values(p_id,p_status,coalesce(p_note,''));
-exception when unique_violation then
-  raise exception 'That Stock In movement is already linked to another reorder';
-end $function$;
+AS $function$
+DECLARE
+    actor        record;
+    request      public.reorders;
+    v_clean_note text := coalesce(btrim(p_note), '');
+    v_target     text := upper(coalesce(btrim(p_status), ''));
+BEGIN
+    SELECT * INTO actor FROM public.reorder_actor();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Reorder access has not been assigned';
+    END IF;
+
+    SELECT * INTO request FROM public.reorders WHERE id = p_id FOR UPDATE;
+    IF NOT FOUND OR (
+        actor.role = 'SUPPLIER' AND (
+            actor.supplier_id IS DISTINCT FROM request.supplier_id
+            OR NOT request.released_to_supplier
+            OR request.status IN ('PENDING_APPROVAL', 'ADMIN_REJECTED')
+        )
+    ) THEN
+        RAISE EXCEPTION 'Request unavailable';
+    END IF;
+
+    IF actor.role = 'SUPPLIER' THEN
+        IF NOT COALESCE(
+            (request.status = 'PENDING' AND v_target IN ('ACCEPTED', 'REJECTED'))
+            OR (request.status = 'ACCEPTED' AND v_target = 'PREPARING')
+            OR (request.status = 'PREPARING' AND v_target = 'DISPATCHED')
+            OR (request.status = 'DISPATCHED' AND v_target = 'DELIVERED'),
+            false
+        ) THEN
+            RAISE EXCEPTION 'Invalid supplier action';
+        END IF;
+        IF v_target = 'REJECTED' AND v_clean_note = '' THEN
+            RAISE EXCEPTION 'Enter a rejection reason';
+        END IF;
+        IF v_clean_note = '' THEN
+            v_clean_note := CASE v_target
+                WHEN 'ACCEPTED' THEN 'Accepted by Supplier'
+                WHEN 'PREPARING' THEN 'Supplier started preparation'
+                WHEN 'DISPATCHED' THEN 'Dispatched by Supplier'
+                WHEN 'DELIVERED' THEN 'Marked delivered by Supplier'
+                ELSE ''
+            END;
+        END IF;
+    ELSIF actor.role = 'ADMIN' AND request.status = 'PENDING_APPROVAL'
+        AND v_target IN ('APPROVED', 'ADMIN_REJECTED') THEN
+        IF v_target = 'ADMIN_REJECTED' AND v_clean_note = '' THEN
+            RAISE EXCEPTION 'Enter a rejection reason';
+        END IF;
+        IF v_target = 'APPROVED' THEN
+            v_target := 'PENDING';
+            v_clean_note := coalesce(nullif(v_clean_note, ''), 'Approved by Admin and sent to Supplier');
+        END IF;
+    ELSIF v_target = 'CANCELLED' AND (
+        (actor.role = 'ADMIN' AND request.status IN ('PENDING_APPROVAL', 'PENDING'))
+        OR (actor.role = 'STAFF' AND request.status = 'PENDING_APPROVAL' AND request.created_by = auth.uid())
+    ) THEN
+        IF v_clean_note = '' THEN
+            RAISE EXCEPTION 'Enter a cancellation reason';
+        END IF;
+    ELSIF actor.role IN ('ADMIN', 'STAFF') AND v_target = 'RECEIVED' AND request.status = 'DELIVERED' THEN
+        IF p_receipt IS NULL OR p_receipt <= 0 THEN
+            RAISE EXCEPTION 'Select or enter a valid Stock In movement ID';
+        END IF;
+        IF NOT EXISTS (
+            SELECT 1
+            FROM public.stock_transactions t
+            JOIN public.inventory_batches b ON b.batch_id = t.batch_id
+            WHERE t.movement_id = p_receipt
+              AND t.transaction_type = 'IN'
+              AND t.reason = 'PURCHASE_RECEIPT'
+              AND b.product_id = request.product_id
+              AND b.supplier_id = request.supplier_id
+              AND t.quantity = request.quantity
+        ) THEN
+            RAISE EXCEPTION 'Stock In Movement #% must be a Purchase Receipt matching this product, supplier, and exact quantity (%)', p_receipt, request.quantity;
+        END IF;
+        IF EXISTS (
+            SELECT 1 FROM public.supplier_claims sc
+            WHERE sc.receipt_id = p_receipt
+        ) THEN
+            RAISE EXCEPTION 'Stock In Movement #% is already linked to a supplier claim', p_receipt;
+        END IF;
+        IF v_clean_note = '' THEN
+            v_clean_note := 'Confirmed received (Stock In Movement #' || p_receipt::text || ')';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'Invalid reorder action';
+    END IF;
+
+    UPDATE public.reorders
+    SET status = v_target,
+        released_to_supplier = released_to_supplier OR v_target = 'PENDING',
+        receipt_id = CASE WHEN v_target = 'RECEIVED' THEN p_receipt ELSE receipt_id END
+    WHERE id = p_id;
+
+    INSERT INTO public.reorder_history (reorder_id, status, note)
+    VALUES (p_id, v_target, v_clean_note);
+EXCEPTION
+    WHEN unique_violation THEN
+        RAISE EXCEPTION 'That Stock In movement is already linked to another reorder';
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reorder_transition(p_id bigint, p_status text, p_note text, p_receipt bigint) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.reports_list_history(p_limit integer DEFAULT 100)
+ RETURNS TABLE(report_id bigint, report_name character varying, report_type text, start_date date, end_date date, file_format text, generated_by uuid, generated_by_name text, generated_at timestamp with time zone)
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_role    text;
+    v_limit   integer;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT u.role::text
+    INTO v_role
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Reports are restricted to active Staff and Admin accounts';
+    END IF;
+
+    v_limit := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 200);
+
+    RETURN QUERY
+    SELECT
+        r.report_id,
+        r.report_name,
+        r.report_type,
+        r.start_date,
+        r.end_date,
+        r.file_format,
+        r.generated_by,
+        COALESCE(NULLIF(btrim(author.full_name), ''), NULLIF(btrim(author.username), ''), 'CSISS User')::text AS generated_by_name,
+        r.generated_at
+    FROM public.reports r
+    LEFT JOIN public.users author ON author.user_id = r.generated_by
+    ORDER BY r.generated_at DESC, r.report_id DESC
+    LIMIT v_limit;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reports_list_history(p_limit integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reports_list_history(p_limit integer) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_at timestamp with time zone DEFAULT NULL::timestamp with time zone)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_role      text;
+    v_total     bigint;
+    v_in_count  bigint;
+    v_out_count bigint;
+BEGIN
+    v_role := public.csiss_inventory_role();
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Reports are restricted to active Staff and Admin accounts';
+    END IF;
+
+    SELECT
+        count(*),
+        count(*) FILTER (WHERE upper(t.transaction_type) = 'IN'),
+        count(*) FILTER (WHERE upper(t.transaction_type) <> 'IN')
+    INTO v_total, v_in_count, v_out_count
+    FROM public.stock_transactions t
+    WHERE (p_start_at IS NULL OR t.recorded_at >= p_start_at)
+      AND (p_end_at IS NULL OR t.recorded_at < p_end_at);
+
+    RETURN jsonb_build_object(
+        'total_movements', COALESCE(v_total, 0),
+        'in_count', COALESCE(v_in_count, 0),
+        'out_count', COALESCE(v_out_count, 0)
+    );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reports_stock_movement_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_end_at timestamp with time zone DEFAULT NULL::timestamp with time zone)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_role            text;
+    v_total           bigint;
+    v_avg_temp        numeric;
+    v_min_temp        numeric;
+    v_max_temp        numeric;
+    v_abnormal_count  bigint;
+BEGIN
+    v_role := public.csiss_inventory_role();
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Reports are restricted to active Staff and Admin accounts';
+    END IF;
+
+    SELECT
+        count(*),
+        round(avg(l.temperature), 2),
+        min(l.temperature),
+        max(l.temperature),
+        count(*) FILTER (
+            WHERE l.temperature < l.min_limit_at_reading
+               OR l.temperature > l.max_limit_at_reading
+        )
+    INTO v_total, v_avg_temp, v_min_temp, v_max_temp, v_abnormal_count
+    FROM public.temperature_logs l
+    WHERE (p_start_at IS NULL OR l.recorded_at >= p_start_at)
+      AND (p_end_at IS NULL OR l.recorded_at < p_end_at);
+
+    RETURN jsonb_build_object(
+        'total_readings', COALESCE(v_total, 0),
+        'avg_temp', v_avg_temp,
+        'min_temp', v_min_temp,
+        'max_temp', v_max_temp,
+        'abnormal_count', COALESCE(v_abnormal_count, 0)
+    );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reports_temperature_summary(p_start_at timestamp with time zone, p_end_at timestamp with time zone) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.set_reorder_reference()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+BEGIN
+    NEW.reference := 'RO-' || NEW.id;
+    RETURN NEW;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.set_reorder_reference() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.set_reorder_reference() TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text DEFAULT NULL::text, p_notes text DEFAULT NULL::text)
+ RETURNS stock_transactions
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_role text;
+    v_batch_code text := btrim(coalesce(p_batch_code, ''));
+    v_batch_id bigint;
+    v_tx public.stock_transactions;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required.';
+    END IF;
+
+    SELECT u.role INTO v_role
+    FROM public.users u
+    WHERE u.user_id = v_user_id AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Only active Staff or Admin can record Stock In.';
+    END IF;
+
+    IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity >= 'Infinity'::numeric THEN
+        RAISE EXCEPTION 'Quantity must be greater than zero.';
+    END IF;
+
+    IF v_batch_code = '' OR length(v_batch_code) > 50 THEN
+        RAISE EXCEPTION 'Enter a valid batch code (1–50 characters).';
+    END IF;
+
+    IF p_expiry_date IS NULL THEN
+        RAISE EXCEPTION 'Expiry date is required.';
+    END IF;
+
+    PERFORM 1 FROM public.products p
+    WHERE p.product_id = p_product_id AND p.is_active = true;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected product is not active.';
+    END IF;
+
+    PERFORM 1 FROM public.storage_areas s
+    WHERE s.storage_id = p_storage_id AND s.is_active = true;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected storage zone is not active.';
+    END IF;
+
+    IF p_supplier_id IS NOT NULL THEN
+        PERFORM 1 FROM public.suppliers sup
+        WHERE sup.supplier_id = p_supplier_id AND sup.is_active = true;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Selected supplier is not active.';
+        END IF;
+    END IF;
+
+    INSERT INTO public.inventory_batches (
+        product_id,
+        supplier_id,
+        storage_id,
+        batch_code,
+        quantity_remaining,
+        expiry_date
+    )
+    VALUES (
+        p_product_id,
+        p_supplier_id,
+        p_storage_id,
+        v_batch_code,
+        p_quantity,
+        p_expiry_date
+    )
+    RETURNING batch_id INTO v_batch_id;
+
+    INSERT INTO public.stock_transactions (
+        batch_id,
+        user_id,
+        transaction_type,
+        reason,
+        quantity,
+        reference_code,
+        notes
+    )
+    VALUES (
+        v_batch_id,
+        v_user_id,
+        'IN',
+        'PURCHASE_RECEIPT',
+        p_quantity,
+        nullif(btrim(coalesce(p_reference_code, '')), ''),
+        nullif(btrim(coalesce(p_notes, '')), '')
+    )
+    RETURNING * INTO v_tx;
+
+    RETURN v_tx;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text, p_notes text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.stock_receive_batch(p_product_id bigint, p_supplier_id bigint, p_storage_id bigint, p_batch_code text, p_quantity numeric, p_expiry_date date, p_reference_code text, p_notes text) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text DEFAULT NULL::text, p_notes text DEFAULT NULL::text)
+ RETURNS stock_transactions
+ LANGUAGE plpgsql
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id uuid;
+    v_role text;
+    v_mode text := upper(btrim(coalesce(p_mode, '')));
+    v_reason_in text := upper(btrim(coalesce(p_reason, '')));
+    v_reason text;
+    v_batch public.inventory_batches;
+    v_tx_type text;
+    v_delta numeric;
+    v_new_qty numeric;
+    v_tx public.stock_transactions;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required.';
+    END IF;
+
+    SELECT u.role INTO v_role
+    FROM public.users u
+    WHERE u.user_id = v_user_id AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Only active Staff or Admin can record stock movements.';
+    END IF;
+
+    SELECT * INTO v_batch
+    FROM public.inventory_batches
+    WHERE batch_id = p_batch_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Stock batch not found.';
+    END IF;
+
+    IF v_mode = 'OUT' THEN
+        IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity >= 'Infinity'::numeric THEN
+            RAISE EXCEPTION 'Quantity must be greater than zero.';
+        END IF;
+        IF p_quantity > v_batch.quantity_remaining THEN
+            RAISE EXCEPTION 'Insufficient stock. Remaining: %', v_batch.quantity_remaining;
+        END IF;
+        v_tx_type := 'OUT';
+        v_delta := p_quantity;
+        v_new_qty := v_batch.quantity_remaining - p_quantity;
+        v_reason := CASE WHEN v_reason_in IN ('SALE_DISPATCH', 'STOCK_OUT') THEN v_reason_in ELSE 'SALE_DISPATCH' END;
+
+    ELSIF v_mode = 'DISPOSAL' THEN
+        IF p_quantity IS NULL OR p_quantity <= 0 OR p_quantity >= 'Infinity'::numeric THEN
+            RAISE EXCEPTION 'Disposal quantity must be greater than zero.';
+        END IF;
+        IF p_quantity > v_batch.quantity_remaining THEN
+            RAISE EXCEPTION 'Insufficient stock. Remaining: %', v_batch.quantity_remaining;
+        END IF;
+        v_tx_type := 'OUT';
+        v_delta := p_quantity;
+        v_new_qty := v_batch.quantity_remaining - p_quantity;
+        v_reason := CASE WHEN v_reason_in IN ('EXPIRED', 'SPOILED') THEN v_reason_in ELSE 'EXPIRED' END;
+
+    ELSIF v_mode = 'ADJUSTMENT' THEN
+        IF p_quantity IS NULL OR p_quantity < 0 OR p_quantity >= 'Infinity'::numeric THEN
+            RAISE EXCEPTION 'Adjusted quantity must be zero or greater.';
+        END IF;
+        IF p_quantity = v_batch.quantity_remaining THEN
+            RAISE EXCEPTION 'New quantity matches the current batch quantity.';
+        END IF;
+        IF p_quantity > v_batch.quantity_remaining THEN
+            v_tx_type := 'IN';
+            v_delta := p_quantity - v_batch.quantity_remaining;
+        ELSE
+            v_tx_type := 'OUT';
+            v_delta := v_batch.quantity_remaining - p_quantity;
+        END IF;
+        v_new_qty := p_quantity;
+        v_reason := CASE WHEN v_reason_in IN ('INVENTORY_AUDIT', 'ADJUSTMENT') THEN v_reason_in ELSE 'INVENTORY_AUDIT' END;
+
+    ELSE
+        RAISE EXCEPTION 'Unsupported stock movement mode: %', v_mode;
+    END IF;
+
+    UPDATE public.inventory_batches
+    SET quantity_remaining = v_new_qty
+    WHERE batch_id = p_batch_id;
+
+    INSERT INTO public.stock_transactions (
+        batch_id,
+        user_id,
+        transaction_type,
+        reason,
+        quantity,
+        reference_code,
+        notes
+    )
+    VALUES (
+        p_batch_id,
+        v_user_id,
+        v_tx_type,
+        v_reason,
+        v_delta,
+        nullif(btrim(coalesce(p_reference_code, '')), ''),
+        nullif(btrim(coalesce(p_notes, '')), '')
+    )
+    RETURNING * INTO v_tx;
+
+    RETURN v_tx;
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text, p_notes text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.stock_record_movement(p_batch_id bigint, p_mode text, p_reason text, p_quantity numeric, p_reference_code text, p_notes text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_options()
  RETURNS json
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'auth'
-AS $function$
-DECLARE
-    v_user_id   UUID;
-    v_role      TEXT;
-    v_products  JSON;
-    v_suppliers JSON;
-    v_batches   JSON;
-BEGIN
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Not authenticated';
-    END IF;
-
-        SELECT role INTO v_role FROM public.users WHERE user_id = v_user_id AND status = 'ACTIVE';
-    IF v_role IS NULL THEN
-        v_role := 'STAFF';
-    END IF;
-    -- Active products
-    SELECT json_agg(
-        json_build_object(
-            'id', product_id,
-            'name', product_name,
-            'code', product_code,
-            'category', category,
-            'unit', unit
-        ) ORDER BY product_name ASC
-    ) INTO v_products
-    FROM public.products
-    WHERE is_active = TRUE;
-
-    -- Active suppliers
-    SELECT json_agg(
-        json_build_object(
-            'id', supplier_id,
-            'name', supplier_name
-        ) ORDER BY supplier_name ASC
-    ) INTO v_suppliers
-    FROM public.suppliers
-    WHERE is_active = TRUE;
-    -- Recent active batches with remaining stock
-    SELECT json_agg(
-        json_build_object(
-            'id', b.batch_id,
-            'batchCode', b.batch_code,
-            'productId', b.product_id,
-            'supplierId', b.supplier_id,
-            'quantityRemaining', b.quantity_remaining,
-            'expiryDate', b.expiry_date
-        ) ORDER BY b.received_at DESC
-    ) INTO v_batches
-    FROM public.inventory_batches b
-    WHERE b.quantity_remaining > 0;
-
-        RETURN json_build_object(
-        'userId', v_user_id,
-        'role', v_role,
-        'products', COALESCE(v_products, '[]'::JSON),
-        'suppliers', COALESCE(v_suppliers, '[]'::JSON),
-        'batches', COALESCE(v_batches, '[]'::JSON)
-    );
-END;
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id     UUID;
+    v_role        TEXT;
+    v_supplier_id BIGINT;
+    v_products    JSON;
+    v_suppliers   JSON;
+    v_batches     JSON;
+    v_receipts    JSON;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    SELECT
+        u.role,
+        COALESCE(
+            u.supplier_id,
+            (SELECT s.supplier_id FROM public.suppliers s WHERE s.user_id = v_user_id LIMIT 1)
+        )
+    INTO v_role, v_supplier_id
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'Account is not active';
+    END IF;
+
+    IF v_role = 'SUPPLIER' THEN
+        SELECT json_agg(
+            json_build_object(
+                'id', p.product_id,
+                'name', p.product_name,
+                'code', COALESCE(p.product_code, ''),
+                'category', COALESCE(p.category, ''),
+                'unit', COALESCE(p.unit, ''),
+                'active', COALESCE(p.is_active, TRUE)
+            ) ORDER BY p.product_name ASC
+        ) INTO v_products
+        FROM public.products p
+        WHERE v_supplier_id IS NOT NULL
+          AND (
+              EXISTS (
+                  SELECT 1 FROM public.supplier_claims sc
+                  WHERE sc.product_id = p.product_id
+                    AND sc.supplier_id = v_supplier_id
+              )
+              OR EXISTS (
+                  SELECT 1 FROM public.inventory_batches b
+                  WHERE b.product_id = p.product_id
+                    AND b.supplier_id = v_supplier_id
+                    AND b.quantity_remaining > 0
+              )
+          );
+
+        SELECT json_agg(
+            json_build_object(
+                'id', s.supplier_id,
+                'name', s.supplier_name,
+                'active', COALESCE(s.is_active, TRUE)
+            ) ORDER BY s.supplier_name ASC
+        ) INTO v_suppliers
+        FROM public.suppliers s
+        WHERE v_supplier_id IS NOT NULL
+          AND s.supplier_id = v_supplier_id;
+
+        SELECT json_agg(
+            json_build_object(
+                'id', b.batch_id,
+                'batchCode', b.batch_code,
+                'productId', b.product_id,
+                'supplierId', b.supplier_id,
+                'quantityRemaining', b.quantity_remaining,
+                'quantityReceived', GREATEST(
+                    b.quantity_remaining,
+                    COALESCE((
+                        SELECT SUM(t.quantity)
+                        FROM public.stock_transactions t
+                        WHERE t.batch_id = b.batch_id
+                          AND t.transaction_type = 'IN'
+                    ), b.quantity_remaining)
+                ),
+                'expiryDate', b.expiry_date
+            ) ORDER BY b.received_at DESC
+        ) INTO v_batches
+        FROM public.inventory_batches b
+        WHERE v_supplier_id IS NOT NULL
+          AND b.supplier_id = v_supplier_id
+          AND (
+              b.quantity_remaining > 0
+              OR EXISTS (
+                  SELECT 1 FROM public.supplier_claims sc
+                  WHERE sc.batch_id = b.batch_id
+                    AND sc.supplier_id = v_supplier_id
+              )
+          );
+
+        v_receipts := '[]'::JSON;
+    ELSE
+        SELECT json_agg(
+            json_build_object(
+                'id', p.product_id,
+                'name', p.product_name,
+                'code', COALESCE(p.product_code, ''),
+                'category', COALESCE(p.category, ''),
+                'unit', COALESCE(p.unit, ''),
+                'active', COALESCE(p.is_active, TRUE)
+            ) ORDER BY p.product_name ASC
+        ) INTO v_products
+        FROM public.products p
+        WHERE p.is_active = TRUE
+           OR EXISTS (
+               SELECT 1 FROM public.supplier_claims sc
+               WHERE sc.product_id = p.product_id
+           );
+
+        SELECT json_agg(
+            json_build_object(
+                'id', s.supplier_id,
+                'name', s.supplier_name,
+                'active', COALESCE(s.is_active, TRUE)
+            ) ORDER BY s.supplier_name ASC
+        ) INTO v_suppliers
+        FROM public.suppliers s
+        WHERE s.is_active = TRUE
+           OR EXISTS (
+               SELECT 1 FROM public.supplier_claims sc
+               WHERE sc.supplier_id = s.supplier_id
+           );
+
+        SELECT json_agg(
+            json_build_object(
+                'id', b.batch_id,
+                'batchCode', b.batch_code,
+                'productId', b.product_id,
+                'supplierId', b.supplier_id,
+                'quantityRemaining', b.quantity_remaining,
+                'quantityReceived', GREATEST(
+                    b.quantity_remaining,
+                    COALESCE((
+                        SELECT SUM(t.quantity)
+                        FROM public.stock_transactions t
+                        WHERE t.batch_id = b.batch_id
+                          AND t.transaction_type = 'IN'
+                    ), b.quantity_remaining)
+                ),
+                'expiryDate', b.expiry_date
+            ) ORDER BY b.received_at DESC
+        ) INTO v_batches
+        FROM public.inventory_batches b
+        WHERE b.quantity_remaining > 0
+           OR EXISTS (
+               SELECT 1 FROM public.supplier_claims sc
+               WHERE sc.batch_id = b.batch_id
+           );
+
+        SELECT json_agg(
+            json_build_object(
+                'movementId', t.movement_id,
+                'batchId', t.batch_id,
+                'batchCode', b.batch_code,
+                'productId', b.product_id,
+                'supplierId', b.supplier_id,
+                'quantity', t.quantity,
+                'referenceCode', t.reference_code,
+                'createdAt', t.recorded_at
+            ) ORDER BY t.recorded_at DESC
+        ) INTO v_receipts
+        FROM public.stock_transactions t
+        JOIN public.inventory_batches b ON b.batch_id = t.batch_id
+        WHERE t.transaction_type = 'IN'
+          AND t.reason = 'PURCHASE_RECEIPT'
+          AND b.supplier_id IS NOT NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM public.supplier_claims sc
+              WHERE sc.receipt_id = t.movement_id
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM public.reorders r
+              WHERE r.receipt_id = t.movement_id
+          );
+    END IF;
+
+    RETURN json_build_object(
+        'userId', v_user_id,
+        'role', v_role,
+        'products', COALESCE(v_products, '[]'::JSON),
+        'suppliers', COALESCE(v_suppliers, '[]'::JSON),
+        'batches', COALESCE(v_batches, '[]'::JSON),
+        'receipts', COALESCE(v_receipts, '[]'::JSON)
+    );
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.supplier_claim_options() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supplier_claim_options() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_requester(p_claim_id bigint)
  RETURNS json
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'auth'
-AS $function$
-DECLARE
-    v_name TEXT;
-BEGIN
-    SELECT u.full_name INTO v_name
-    FROM public.supplier_claims c
-    JOIN public.users u ON u.user_id = c.created_by
-    WHERE c.id = p_claim_id;
-    RETURN json_build_object('name', v_name);
-END;
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id     UUID;
+    v_role        TEXT;
+    v_supplier_id BIGINT;
+    v_name        TEXT;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    SELECT
+        u.role,
+        COALESCE(
+            u.supplier_id,
+            (SELECT s.supplier_id FROM public.suppliers s WHERE s.user_id = v_user_id LIMIT 1)
+        )
+    INTO v_role, v_supplier_id
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'Account is not active';
+    END IF;
+
+    SELECT u.full_name INTO v_name
+    FROM public.supplier_claims c
+    JOIN public.users u ON u.user_id = c.created_by
+    WHERE c.id = p_claim_id
+      AND (
+          v_role IN ('ADMIN', 'STAFF')
+          OR (v_role = 'SUPPLIER' AND v_supplier_id IS NOT NULL AND c.supplier_id = v_supplier_id)
+      );
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Claim not found or permission denied.';
+    END IF;
+
+    RETURN json_build_object('name', v_name);
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.supplier_claim_requester(p_claim_id bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supplier_claim_requester(p_claim_id bigint) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text)
  RETURNS bigint
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'auth'
-AS $function$
-DECLARE
-    v_user_id  UUID;
-    v_role     TEXT;
-    v_claim_id BIGINT;
-BEGIN
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Not authenticated';
-    END IF;
-
-    SELECT role INTO v_role FROM public.users WHERE user_id = v_user_id AND status = 'ACTIVE';
-    IF v_role NOT IN ('ADMIN', 'STAFF') THEN
-        RAISE EXCEPTION 'Permission denied. Only Staff or Admin can file/edit claims.';
-    END IF;
-    IF p_quantity IS NULL OR p_quantity <= 0 THEN
-        RAISE EXCEPTION 'Affected quantity must be greater than zero.';
-    END IF;
-    IF p_id IS NULL THEN
-        -- Insert new claim
-        INSERT INTO public.supplier_claims (
-            product_id,
-            supplier_id,
-            batch_id,
-            affected_quantity,
-            claim_type,
-            reason_category,
-            priority,
-            reason_description,
-            evidence_url,
-            status,
-            created_by,
-            created_by_role
-        )
-        VALUES (
-            p_product,
-            p_supplier,
-            p_batch,
-            p_quantity,
-            UPPER(p_type),
-            UPPER(p_category),
-            COALESCE(UPPER(p_priority), 'NORMAL'),
-            p_description,
-            p_evidence,
-            'PENDING',
-            v_user_id,
-            v_role
-        )
-        RETURNING id INTO v_claim_id;
-
-         -- Record initial history
-        INSERT INTO public.supplier_claim_history (
-            claim_id,
-            status,
-            note,
-            changed_by,
-            changed_by_role
-        )
-        VALUES (
-            v_claim_id,
-            'PENDING',
-            'Claim created and submitted to supplier',
-            v_user_id,
-            v_role
-        );
-    ELSE
-
-    -- Update existing pending claim
-        SELECT id INTO v_claim_id FROM public.supplier_claims WHERE id = p_id;
-        IF v_claim_id IS NULL THEN
-            RAISE EXCEPTION 'Claim not found.';
-        END IF;
-        UPDATE public.supplier_claims
-        SET product_id         = p_product,
-            supplier_id        = p_supplier,
-            batch_id           = p_batch,
-            affected_quantity  = p_quantity,
-            claim_type         = UPPER(p_type),
-            reason_category    = UPPER(p_category),
-            priority           = COALESCE(UPPER(p_priority), 'NORMAL'),
-            reason_description = p_description,
-            evidence_url       = p_evidence,
-            updated_at         = NOW()
-        WHERE id = p_id AND status = 'PENDING';
-
-         IF NOT FOUND THEN
-            RAISE EXCEPTION 'Cannot edit claim. Only PENDING claims can be modified.';
-        END IF;
-        INSERT INTO public.supplier_claim_history (
-            claim_id,
-            status,
-            note,
-            changed_by,
-            changed_by_role
-        )
-        VALUES (
-            p_id,
-            'PENDING',
-            'Claim details updated by requester',
-            v_user_id,
-            v_role
-        );
-    END IF;
-    RETURN v_claim_id;
-END;
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id     UUID;
+    v_role        TEXT;
+    v_claim_id    BIGINT;
+    v_curr_status TEXT;
+    v_created_by  UUID;
+    v_type        TEXT;
+    v_category    TEXT;
+    v_priority    TEXT;
+    v_desc        TEXT;
+    v_evidence    TEXT;
+    v_batch_prod  BIGINT;
+    v_batch_supp  BIGINT;
+    v_batch_rem   NUMERIC;
+    v_batch_recv  NUMERIC;
+    v_prod_active BOOLEAN;
+    v_supp_active BOOLEAN;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    SELECT role INTO v_role
+    FROM public.users
+    WHERE user_id = v_user_id AND status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Permission denied. Only active Staff or Admin can file or edit claims.';
+    END IF;
+
+    IF p_quantity IS NULL OR p_quantity <= 0 THEN
+        RAISE EXCEPTION 'Affected quantity must be greater than zero.';
+    END IF;
+
+    v_type     := UPPER(TRIM(COALESCE(p_type, '')));
+    v_category := UPPER(TRIM(COALESCE(p_category, '')));
+    v_priority := UPPER(TRIM(COALESCE(NULLIF(TRIM(COALESCE(p_priority, '')), ''), 'NORMAL')));
+    v_desc     := TRIM(COALESCE(p_description, ''));
+    v_evidence := NULLIF(TRIM(COALESCE(p_evidence, '')), '');
+
+    IF v_type NOT IN ('REPLACEMENT', 'REFUND') THEN
+        RAISE EXCEPTION 'Invalid claim type. Choose REPLACEMENT or REFUND.';
+    END IF;
+
+    IF v_category NOT IN (
+        'DAMAGED_PACKAGING',
+        'TEMPERATURE_ABUSE',
+        'EXPIRED_ON_ARRIVAL',
+        'WRONG_ITEM',
+        'SHORTAGE',
+        'QUALITY_DEFECT',
+        'OTHER'
+    ) THEN
+        RAISE EXCEPTION 'Invalid reason category.';
+    END IF;
+
+    IF v_priority NOT IN ('LOW', 'NORMAL', 'HIGH', 'URGENT') THEN
+        RAISE EXCEPTION 'Invalid priority level.';
+    END IF;
+
+    IF v_desc = '' OR LENGTH(v_desc) > 2000 THEN
+        RAISE EXCEPTION 'Reason description is required (max 2000 characters).';
+    END IF;
+
+    IF v_evidence IS NOT NULL THEN
+        IF LENGTH(v_evidence) > 2000 THEN
+            RAISE EXCEPTION 'Evidence URL or reference must be 2000 characters or fewer.';
+        END IF;
+        IF v_evidence ~* '^(javascript|data|file|content|vbscript):' THEN
+            RAISE EXCEPTION 'Unsupported evidence link scheme. Use https:// or a plain reference note.';
+        END IF;
+    END IF;
+
+    SELECT is_active INTO v_prod_active
+    FROM public.products
+    WHERE product_id = p_product;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected product does not exist.';
+    END IF;
+    IF p_id IS NULL AND COALESCE(v_prod_active, FALSE) = FALSE THEN
+        RAISE EXCEPTION 'Cannot file a new claim for an archived product.';
+    END IF;
+
+    SELECT is_active INTO v_supp_active
+    FROM public.suppliers
+    WHERE supplier_id = p_supplier;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Selected supplier does not exist.';
+    END IF;
+    IF p_id IS NULL AND COALESCE(v_supp_active, FALSE) = FALSE THEN
+        RAISE EXCEPTION 'Cannot file a new claim for an inactive supplier.';
+    END IF;
+
+    IF p_batch IS NOT NULL THEN
+        SELECT product_id, supplier_id, quantity_remaining
+        INTO v_batch_prod, v_batch_supp, v_batch_rem
+        FROM public.inventory_batches
+        WHERE batch_id = p_batch;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Selected batch does not exist.';
+        END IF;
+        IF v_batch_prod <> p_product THEN
+            RAISE EXCEPTION 'Selected batch does not belong to the chosen product.';
+        END IF;
+        IF v_batch_supp IS NOT NULL AND v_batch_supp <> p_supplier THEN
+            RAISE EXCEPTION 'Selected batch does not belong to the chosen supplier.';
+        END IF;
+
+        SELECT GREATEST(
+            v_batch_rem,
+            COALESCE(SUM(t.quantity), v_batch_rem)
+        )
+        INTO v_batch_recv
+        FROM public.stock_transactions t
+        WHERE t.batch_id = p_batch
+          AND t.transaction_type = 'IN';
+
+        IF v_batch_recv IS NOT NULL AND v_batch_recv > 0 AND p_quantity > v_batch_recv THEN
+            RAISE EXCEPTION 'Affected quantity (%) exceeds the batch received quantity (%).', p_quantity, v_batch_recv;
+        END IF;
+    END IF;
+
+    IF p_id IS NULL THEN
+        INSERT INTO public.supplier_claims (
+            product_id,
+            supplier_id,
+            batch_id,
+            affected_quantity,
+            claim_type,
+            reason_category,
+            priority,
+            reason_description,
+            evidence_url,
+            status,
+            created_by,
+            created_by_role
+        )
+        VALUES (
+            p_product,
+            p_supplier,
+            p_batch,
+            p_quantity,
+            v_type,
+            v_category,
+            v_priority,
+            v_desc,
+            v_evidence,
+            'PENDING',
+            v_user_id,
+            v_role
+        )
+        RETURNING id INTO v_claim_id;
+
+        INSERT INTO public.supplier_claim_history (
+            claim_id,
+            status,
+            note,
+            changed_by,
+            changed_by_role
+        )
+        VALUES (
+            v_claim_id,
+            'PENDING',
+            'Claim created and submitted to supplier',
+            v_user_id,
+            v_role
+        );
+    ELSE
+        SELECT id, status, created_by
+        INTO v_claim_id, v_curr_status, v_created_by
+        FROM public.supplier_claims
+        WHERE id = p_id
+        FOR UPDATE;
+
+        IF v_claim_id IS NULL THEN
+            RAISE EXCEPTION 'Claim not found.';
+        END IF;
+        IF v_curr_status <> 'PENDING' THEN
+            RAISE EXCEPTION 'Cannot edit claim. Only PENDING claims can be modified.';
+        END IF;
+        IF v_role <> 'ADMIN' AND v_created_by <> v_user_id THEN
+            RAISE EXCEPTION 'Only an administrator or the staff member who filed this claim can edit it.';
+        END IF;
+
+        UPDATE public.supplier_claims
+        SET product_id         = p_product,
+            supplier_id        = p_supplier,
+            batch_id           = p_batch,
+            affected_quantity  = p_quantity,
+            claim_type         = v_type,
+            reason_category    = v_category,
+            priority           = v_priority,
+            reason_description = v_desc,
+            evidence_url       = v_evidence,
+            updated_at         = NOW()
+        WHERE id = p_id;
+
+        INSERT INTO public.supplier_claim_history (
+            claim_id,
+            status,
+            note,
+            changed_by,
+            changed_by_role
+        )
+        VALUES (
+            p_id,
+            'PENDING',
+            'Claim details updated by ' || CASE WHEN v_role = 'ADMIN' THEN 'administrator' ELSE 'requester' END,
+            v_user_id,
+            v_role
+        );
+    END IF;
+
+    RETURN v_claim_id;
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supplier_claim_save(p_id bigint, p_product bigint, p_supplier bigint, p_batch bigint, p_quantity numeric, p_type text, p_category text, p_priority text, p_description text, p_evidence text) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text DEFAULT NULL::text, p_note text DEFAULT NULL::text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id    UUID;
+    v_role       TEXT;
+    v_claim      public.supplier_claims;
+    v_type       TEXT;
+    v_qr         TEXT;
+    v_note       TEXT;
+    v_hist_note  TEXT;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    SELECT role
+    INTO v_role
+    FROM public.users
+    WHERE user_id = v_user_id
+      AND status = 'ACTIVE';
+
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'Account is not active';
+    END IF;
+
+    IF v_role <> 'ADMIN' THEN
+        RAISE EXCEPTION 'Only an administrator can choose New Supply or Money Back.';
+    END IF;
+
+    SELECT *
+    INTO v_claim
+    FROM public.supplier_claims
+    WHERE id = p_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Claim with ID % not found.', p_id;
+    END IF;
+
+    IF v_claim.status <> 'APPROVED' THEN
+        RAISE EXCEPTION 'Resolution option can only be selected while the claim is APPROVED (current status: %).', v_claim.status;
+    END IF;
+
+    v_type := UPPER(TRIM(COALESCE(p_claim_type, '')));
+    v_qr   := NULLIF(TRIM(COALESCE(p_refund_qr_url, '')), '');
+    v_note := NULLIF(TRIM(COALESCE(p_note, '')), '');
+
+    IF v_type NOT IN ('REPLACEMENT', 'REFUND') THEN
+        RAISE EXCEPTION 'Invalid resolution option. Choose REPLACEMENT or REFUND.';
+    END IF;
+
+    IF v_type = 'REFUND' THEN
+        IF v_qr IS NULL THEN
+            RAISE EXCEPTION 'Please provide a payment QR code image when claiming money back.';
+        END IF;
+        IF LENGTH(v_qr) > 2000 THEN
+            RAISE EXCEPTION 'QR image path or URL must be 2000 characters or fewer.';
+        END IF;
+        IF v_qr ~* '^(javascript|data|file|content|vbscript):' THEN
+            RAISE EXCEPTION 'Unsupported QR image path.';
+        END IF;
+    ELSE
+        v_qr := NULL;
+    END IF;
+
+    v_hist_note := COALESCE(
+        v_note,
+        CASE
+            WHEN v_type = 'REFUND' THEN 'Admin selected: Claim Money Back (Payment QR provided)'
+            ELSE 'Admin selected: Receive New Supply (Replacement)'
+        END
+    );
+
+    UPDATE public.supplier_claims
+    SET claim_type             = v_type,
+        refund_qr_url          = v_qr,
+        resolution_selected_at = NOW(),
+        resolution_selected_by = v_user_id,
+        resolution_notes       = COALESCE(v_note, resolution_notes),
+        updated_at             = NOW()
+    WHERE id = p_id;
+
+    INSERT INTO public.supplier_claim_history (
+        claim_id,
+        status,
+        note,
+        changed_by,
+        changed_by_role
+    )
+    VALUES (
+        p_id,
+        'APPROVED',
+        v_hist_note,
+        v_user_id,
+        v_role
+    );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text, p_note text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supplier_claim_select_resolution(p_id bigint, p_claim_type text, p_refund_qr_url text, p_note text) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text DEFAULT NULL::text, p_receipt_id bigint DEFAULT NULL::bigint)
  RETURNS void
  LANGUAGE plpgsql
  SECURITY DEFINER
- SET search_path TO 'public', 'auth'
-AS $function$
-DECLARE
-    v_user_id      UUID;
-    v_role         TEXT;
-    v_curr_status  TEXT;
-    v_claim_type   TEXT;
-BEGIN
-    v_user_id := auth.uid();
-    IF v_user_id IS NULL THEN
-        RAISE EXCEPTION 'Not authenticated';
-    END IF;
-    SELECT role INTO v_role FROM public.users WHERE user_id = v_user_id AND status = 'ACTIVE';
-
-    SELECT status, claim_type INTO v_curr_status, v_claim_type
-    FROM public.supplier_claims
-    WHERE id = p_id;
-    IF v_curr_status IS NULL THEN
-        RAISE EXCEPTION 'Claim with ID % not found.', p_id;
-    END IF;
-    -- Validation per target status
-    CASE p_status
-        WHEN 'CANCELLED' THEN
-            IF v_curr_status NOT IN ('PENDING') THEN
-                RAISE EXCEPTION 'Only PENDING claims can be cancelled.';
-            END IF;
-
-            WHEN 'APPROVED' THEN
-            IF v_curr_status <> 'PENDING' THEN
-                RAISE EXCEPTION 'Claim cannot be approved from current status %.', v_curr_status;
-            END IF;
-        WHEN 'REJECTED' THEN
-            IF v_curr_status <> 'PENDING' THEN
-                RAISE EXCEPTION 'Claim cannot be rejected from current status %.', v_curr_status;
-            END IF;
-            IF p_note IS NULL OR TRIM(p_note) = '' THEN
-                RAISE EXCEPTION 'Rejection reason is required.';
-            END IF;
-
-            WHEN 'PROCESSING' THEN
-            IF v_curr_status <> 'APPROVED' THEN
-                RAISE EXCEPTION 'Claim must be APPROVED before processing.';
-            END IF;
-        WHEN 'DISPATCHED' THEN
-            IF v_claim_type <> 'REPLACEMENT' THEN
-                RAISE EXCEPTION 'DISPATCHED is only applicable for REPLACEMENT claims.';
-            END IF;
-        WHEN 'DELIVERED' THEN
-            IF v_claim_type <> 'REPLACEMENT' THEN
-                RAISE EXCEPTION 'DELIVERED is only applicable for REPLACEMENT claims.';
-            END IF;
-
-            WHEN 'CLOSED' THEN
-            IF v_claim_type = 'REPLACEMENT' AND p_receipt_id IS NULL THEN
-                RAISE EXCEPTION 'Linking a Stock-In receipt (movement ID) is required to close a replacement claim.';
-            END IF;
-        ELSE
-            -- Allow other transitions if valid
-            NULL;
-    END CASE;
-
-    -- Update claim record
-    UPDATE public.supplier_claims
-    SET status               = p_status,
-        resolution_reference = COALESCE(p_reference, resolution_reference),
-        resolution_notes     = CASE WHEN p_note IS NOT NULL AND TRIM(p_note) <> '' THEN p_note ELSE resolution_notes END,
-        receipt_id           = COALESCE(p_receipt_id, receipt_id),
-        updated_at           = NOW()
-    WHERE id = p_id;
-    -- Audit history record
-    INSERT INTO public.supplier_claim_history (
-        claim_id,
-        status,
-        note,
-        changed_by,
-        changed_by_role
-    )
-
-    VALUES (
-        p_id,
-        p_status,
-        COALESCE(p_note, 'Status updated to ' || p_status),
-        v_user_id,
-        v_role
-    );
-END;
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id          UUID;
+    v_role             TEXT;
+    v_user_supplier_id BIGINT;
+    v_claim            public.supplier_claims;
+    v_target_status    TEXT;
+    v_clean_note       TEXT;
+    v_clean_ref        TEXT;
+    v_final_ref        TEXT;
+    v_history_note     TEXT;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Not authenticated';
+    END IF;
+
+    SELECT
+        u.role,
+        COALESCE(
+            u.supplier_id,
+            (SELECT s.supplier_id FROM public.suppliers s WHERE s.user_id = v_user_id LIMIT 1)
+        )
+    INTO v_role, v_user_supplier_id
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL THEN
+        RAISE EXCEPTION 'Account is not active';
+    END IF;
+
+    SELECT *
+    INTO v_claim
+    FROM public.supplier_claims
+    WHERE id = p_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Claim with ID % not found.', p_id;
+    END IF;
+
+    v_target_status := UPPER(TRIM(COALESCE(p_status, '')));
+    v_clean_note    := NULLIF(TRIM(COALESCE(p_note, '')), '');
+    v_clean_ref     := NULLIF(TRIM(COALESCE(p_reference, '')), '');
+
+    IF v_role = 'SUPPLIER' THEN
+        IF v_user_supplier_id IS NULL OR v_user_supplier_id <> v_claim.supplier_id THEN
+            RAISE EXCEPTION 'Permission denied for this supplier claim.';
+        END IF;
+
+        IF v_target_status NOT IN ('APPROVED', 'REJECTED', 'PROCESSING', 'DISPATCHED', 'DELIVERED', 'REFUND_ISSUED') THEN
+            RAISE EXCEPTION 'Suppliers cannot transition claim to %.', v_target_status;
+        END IF;
+    ELSIF v_role IN ('ADMIN', 'STAFF') THEN
+        IF v_target_status NOT IN ('CANCELLED', 'CLOSED') THEN
+            RAISE EXCEPTION 'Staff/Admin cannot transition claim to %.', v_target_status;
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'Permission denied.';
+    END IF;
+
+    CASE v_target_status
+        WHEN 'CANCELLED' THEN
+            IF v_claim.status <> 'PENDING' THEN
+                RAISE EXCEPTION 'Only PENDING claims can be cancelled.';
+            END IF;
+            IF v_role <> 'ADMIN' AND v_claim.created_by <> v_user_id THEN
+                RAISE EXCEPTION 'Only an administrator or the staff member who filed this claim can cancel it.';
+            END IF;
+
+        WHEN 'APPROVED' THEN
+            IF v_claim.status <> 'PENDING' THEN
+                RAISE EXCEPTION 'Claim cannot be approved from current status %.', v_claim.status;
+            END IF;
+
+        WHEN 'REJECTED' THEN
+            IF v_claim.status <> 'PENDING' THEN
+                RAISE EXCEPTION 'Claim cannot be rejected from current status %.', v_claim.status;
+            END IF;
+            IF v_clean_note IS NULL THEN
+                RAISE EXCEPTION 'Rejection reason is required.';
+            END IF;
+
+        WHEN 'PROCESSING' THEN
+            IF v_claim.status <> 'APPROVED' THEN
+                RAISE EXCEPTION 'Claim must be APPROVED before processing.';
+            END IF;
+            IF v_claim.resolution_selected_at IS NULL THEN
+                RAISE EXCEPTION 'Waiting for administrator to select New Supply or Money Back before processing.';
+            END IF;
+            IF v_claim.claim_type = 'REFUND' AND (v_claim.refund_qr_url IS NULL OR TRIM(v_claim.refund_qr_url) = '') THEN
+                RAISE EXCEPTION 'Administrator payment QR code image is required before processing a refund claim.';
+            END IF;
+
+        WHEN 'DISPATCHED' THEN
+            IF v_claim.claim_type <> 'REPLACEMENT' OR v_claim.status <> 'PROCESSING' THEN
+                RAISE EXCEPTION 'DISPATCHED is only applicable for PROCESSING REPLACEMENT claims.';
+            END IF;
+            IF v_clean_ref IS NULL THEN
+                RAISE EXCEPTION 'Courier tracking reference is required.';
+            END IF;
+
+        WHEN 'DELIVERED' THEN
+            IF v_claim.claim_type <> 'REPLACEMENT' OR v_claim.status <> 'DISPATCHED' THEN
+                RAISE EXCEPTION 'DELIVERED is only applicable for DISPATCHED REPLACEMENT claims.';
+            END IF;
+
+        WHEN 'REFUND_ISSUED' THEN
+            IF v_claim.claim_type <> 'REFUND' OR v_claim.status <> 'PROCESSING' THEN
+                RAISE EXCEPTION 'REFUND_ISSUED is only applicable for PROCESSING REFUND claims.';
+            END IF;
+            IF v_clean_ref IS NULL THEN
+                RAISE EXCEPTION 'Credit note or bank refund reference is required.';
+            END IF;
+
+        WHEN 'CLOSED' THEN
+            IF v_claim.claim_type = 'REPLACEMENT' THEN
+                IF v_claim.status <> 'DELIVERED' THEN
+                    RAISE EXCEPTION 'Replacement delivery must be confirmed before marking as done.';
+                END IF;
+
+                IF p_receipt_id IS NOT NULL THEN
+                    IF NOT EXISTS (
+                        SELECT 1
+                        FROM public.stock_transactions t
+                        JOIN public.inventory_batches b ON b.batch_id = t.batch_id
+                        WHERE t.movement_id = p_receipt_id
+                          AND t.transaction_type = 'IN'
+                          AND t.reason = 'PURCHASE_RECEIPT'
+                          AND b.product_id = v_claim.product_id
+                          AND b.supplier_id = v_claim.supplier_id
+                          AND t.quantity >= v_claim.affected_quantity
+                    ) THEN
+                        RAISE EXCEPTION 'Stock-In Movement #% must be a Purchase Receipt matching this claim''s product, supplier, and at least the affected quantity (%).', p_receipt_id, v_claim.affected_quantity;
+                    END IF;
+
+                    IF EXISTS (
+                        SELECT 1 FROM public.supplier_claims c
+                        WHERE c.receipt_id = p_receipt_id
+                          AND c.id <> p_id
+                    ) THEN
+                        RAISE EXCEPTION 'Stock-In Movement #% is already linked to another claim.', p_receipt_id;
+                    END IF;
+
+                    IF EXISTS (
+                        SELECT 1 FROM public.reorders r
+                        WHERE r.receipt_id = p_receipt_id
+                    ) THEN
+                        RAISE EXCEPTION 'Stock-In Movement #% is already linked to a reorder.', p_receipt_id;
+                    END IF;
+                END IF;
+            ELSIF v_claim.claim_type = 'REFUND' THEN
+                IF v_claim.status <> 'REFUND_ISSUED' THEN
+                    RAISE EXCEPTION 'Refund must be issued before marking as done.';
+                END IF;
+            END IF;
+
+        ELSE
+            RAISE EXCEPTION 'Unsupported status %.', v_target_status;
+    END CASE;
+
+    v_final_ref := CASE
+        WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REPLACEMENT' AND p_receipt_id IS NOT NULL THEN
+            COALESCE(v_clean_ref, v_claim.resolution_reference, 'MOV-' || p_receipt_id::TEXT)
+        ELSE
+            COALESCE(v_clean_ref, v_claim.resolution_reference)
+    END;
+
+    v_history_note := COALESCE(
+        v_clean_note,
+        CASE
+            WHEN v_target_status = 'DISPATCHED' THEN 'Dispatched (Ref: ' || v_clean_ref || ')'
+            WHEN v_target_status = 'REFUND_ISSUED' THEN 'Refund issued (Ref: ' || v_clean_ref || ')'
+            WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REPLACEMENT' AND p_receipt_id IS NOT NULL THEN
+                'Marked as Done with Stock-In Movement #' || p_receipt_id::TEXT
+            WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REPLACEMENT' THEN
+                'Replacement received and marked as Done'
+            WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REFUND' AND v_final_ref IS NOT NULL THEN
+                'Refund received and marked as Done (Ref: ' || v_final_ref || ')'
+            WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REFUND' THEN
+                'Refund received and marked as Done'
+            ELSE 'Status updated to ' || v_target_status
+        END
+    );
+
+    UPDATE public.supplier_claims
+    SET status               = v_target_status,
+        resolution_reference = v_final_ref,
+        resolution_notes     = COALESCE(v_clean_note, resolution_notes),
+        receipt_id           = CASE WHEN v_target_status = 'CLOSED' AND v_claim.claim_type = 'REPLACEMENT' AND p_receipt_id IS NOT NULL THEN p_receipt_id ELSE receipt_id END,
+        updated_at           = NOW()
+    WHERE id = p_id;
+
+    INSERT INTO public.supplier_claim_history (
+        claim_id,
+        status,
+        note,
+        changed_by,
+        changed_by_role
+    )
+    VALUES (
+        p_id,
+        v_target_status,
+        v_history_note,
+        v_user_id,
+        v_role
+    );
+EXCEPTION
+    WHEN unique_violation THEN
+        RAISE EXCEPTION 'That Stock-In movement is already linked to another claim.';
+END;
 $function$;
+REVOKE ALL ON FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text, p_receipt_id bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.supplier_claim_transition(p_id bigint, p_status text, p_note text, p_reference text, p_receipt_id bigint) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.temperature_dashboard(p_storage_id bigint DEFAULT NULL::bigint)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO ''
+AS $function$
+DECLARE
+    v_user_id     uuid;
+    v_role        text;
+    v_storage_id  bigint;
+    v_storages    jsonb;
+    v_selected    jsonb;
+    v_logs        jsonb;
+    v_alerts      jsonb;
+BEGIN
+    v_user_id := auth.uid();
+    IF v_user_id IS NULL THEN
+        RAISE EXCEPTION 'Authentication required';
+    END IF;
+
+    SELECT u.role INTO v_role
+    FROM public.users u
+    WHERE u.user_id = v_user_id
+      AND u.status = 'ACTIVE';
+
+    IF v_role IS NULL OR v_role NOT IN ('ADMIN', 'STAFF') THEN
+        RAISE EXCEPTION 'Temperature monitoring is restricted to active Staff and Admin accounts';
+    END IF;
+
+    SELECT COALESCE(
+        jsonb_agg(
+            jsonb_build_object(
+                'storage_id', s.storage_id,
+                'storage_name', s.storage_name,
+                'min_temperature', s.min_temperature,
+                'max_temperature', s.max_temperature
+            ) ORDER BY s.storage_id ASC
+        ),
+        '[]'::jsonb
+    )
+    INTO v_storages
+    FROM public.storage_areas s
+    WHERE s.is_active = true;
+
+    SELECT s.storage_id
+    INTO v_storage_id
+    FROM public.storage_areas s
+    WHERE s.is_active = true
+      AND (p_storage_id IS NULL OR s.storage_id = p_storage_id)
+    ORDER BY s.storage_id ASC
+    LIMIT 1;
+
+    -- Fallback to first active zone if requested storage_id is no longer active
+    IF v_storage_id IS NULL AND p_storage_id IS NOT NULL THEN
+        SELECT s.storage_id
+        INTO v_storage_id
+        FROM public.storage_areas s
+        WHERE s.is_active = true
+        ORDER BY s.storage_id ASC
+        LIMIT 1;
+    END IF;
+
+    IF v_storage_id IS NULL THEN
+        RAISE EXCEPTION 'No active storage area is set up.';
+    END IF;
+
+    SELECT jsonb_build_object(
+        'storage_id', s.storage_id,
+        'storage_name', s.storage_name,
+        'min_temperature', s.min_temperature,
+        'max_temperature', s.max_temperature
+    )
+    INTO v_selected
+    FROM public.storage_areas s
+    WHERE s.storage_id = v_storage_id;
+
+    SELECT COALESCE(
+        jsonb_agg(
+            jsonb_build_object(
+                'log_id', t.log_id,
+                'temperature', t.temperature,
+                'recorded_at', t.recorded_at,
+                'min_limit_at_reading', t.min_limit_at_reading,
+                'max_limit_at_reading', t.max_limit_at_reading
+            ) ORDER BY t.recorded_at DESC
+        ),
+        '[]'::jsonb
+    )
+    INTO v_logs
+    FROM (
+        SELECT
+            l.log_id,
+            l.temperature,
+            l.recorded_at,
+            l.min_limit_at_reading,
+            l.max_limit_at_reading
+        FROM public.temperature_logs l
+        WHERE l.storage_id = v_storage_id
+        ORDER BY l.recorded_at DESC
+        LIMIT 24
+    ) t;
+
+    SELECT COALESCE(
+        jsonb_agg(
+            jsonb_build_object(
+                'alert_id', a.alert_id,
+                'alert_type', a.alert_type,
+                'title', a.title,
+                'message', a.message,
+                'status', a.status,
+                'created_at', a.created_at
+            ) ORDER BY a.created_at DESC
+        ),
+        '[]'::jsonb
+    )
+    INTO v_alerts
+    FROM public.system_alerts a
+    LEFT JOIN public.temperature_logs l ON l.log_id = a.temperature_log_id
+    WHERE a.status IN ('OPEN', 'ACKNOWLEDGED')
+      AND (
+          (a.alert_type = 'TEMP_OUT_OF_RANGE' AND l.storage_id = v_storage_id)
+          OR (a.alert_type = 'SENSOR_OFFLINE' AND a.storage_id = v_storage_id)
+      );
+
+    RETURN jsonb_build_object(
+        'server_now', now(),
+        'storage_areas', v_storages,
+        'storage', v_selected,
+        'logs', v_logs,
+        'alerts', v_alerts
+    );
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.temperature_dashboard(p_storage_id bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.temperature_dashboard(p_storage_id bigint) TO authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- 5. TRIGGERS
 -- -----------------------------------------------------------------------------
 
-CREATE TRIGGER csiss_check_product_write_role BEFORE INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION public.csiss_check_product_write_role();
-CREATE TRIGGER trg_temperature_limits_changed AFTER UPDATE OF min_temperature, max_temperature ON public.storage_areas FOR EACH ROW WHEN (old.min_temperature IS DISTINCT FROM new.min_temperature OR old.max_temperature IS DISTINCT FROM new.max_temperature) EXECUTE FUNCTION private.broadcast_temperature_limit_change();
-CREATE TRIGGER trg_supplier_claim_code BEFORE INSERT OR UPDATE ON public.supplier_claims FOR EACH ROW EXECUTE FUNCTION public.generate_supplier_claim_code();
-CREATE TRIGGER trg_temp_alert_status_change BEFORE UPDATE OF status ON public.system_alerts FOR EACH ROW EXECUTE FUNCTION public.enforce_temp_alert_status_change();
+CREATE TRIGGER csiss_check_product_write_role BEFORE INSERT OR DELETE OR UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION csiss_check_product_write_role();
+CREATE TRIGGER set_reorder_reference BEFORE INSERT OR UPDATE OF reference ON public.reorders FOR EACH ROW WHEN ((btrim(COALESCE(new.reference, ''::text)) = ''::text)) EXECUTE FUNCTION set_reorder_reference();
+CREATE TRIGGER trg_temperature_limits_changed AFTER UPDATE OF min_temperature, max_temperature ON public.storage_areas FOR EACH ROW WHEN (((old.min_temperature IS DISTINCT FROM new.min_temperature) OR (old.max_temperature IS DISTINCT FROM new.max_temperature))) EXECUTE FUNCTION private.broadcast_temperature_limit_change();
+CREATE TRIGGER trg_supplier_claim_code BEFORE INSERT OR UPDATE ON public.supplier_claims FOR EACH ROW EXECUTE FUNCTION generate_supplier_claim_code();
+CREATE TRIGGER trg_temp_alert_status_change BEFORE UPDATE OF status ON public.system_alerts FOR EACH ROW EXECUTE FUNCTION enforce_temp_alert_status_change();
 
 -- -----------------------------------------------------------------------------
 -- 6. ROW-LEVEL SECURITY POLICIES (public & storage)
@@ -1095,53 +2863,35 @@ CREATE POLICY "Active users can read categories" ON "public"."categories" AS PER
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
 
-CREATE POLICY "Active users read batches" ON "public"."inventory_batches" AS PERMISSIVE FOR SELECT TO authenticated
+CREATE POLICY "Authenticated full access inventory_batches" ON "public"."inventory_batches" AS PERMISSIVE FOR ALL TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text)))));
-
-CREATE POLICY "Authenticated full access inventory_batches" ON "public"."inventory_batches" AS PERMISSIVE FOR ALL TO authenticated
-  USING (true)
-  WITH CHECK (true);
-
-CREATE POLICY "CSISS temporary development access" ON "public"."inventory_batches" AS PERMISSIVE FOR ALL TO anon
-  USING (true)
-  WITH CHECK (true);
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))))
+  WITH CHECK ((EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
 
 CREATE POLICY "exclude_supplier_accounts" ON "public"."inventory_batches" AS RESTRICTIVE FOR ALL TO authenticated
   USING ((NOT (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'SUPPLIER'::text))))));
 
-CREATE POLICY "Active admins can insert products" ON "public"."products" AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text)))));
-
 CREATE POLICY "Active users read products" ON "public"."products" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text)))));
 
-CREATE POLICY "CSISS active admins update products" ON "public"."products" AS PERMISSIVE FOR UPDATE TO authenticated
-  USING ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text)))))
-  WITH CHECK ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text)))));
+CREATE POLICY "CSISS active users insert products" ON "public"."products" AS PERMISSIVE FOR INSERT TO authenticated
+  WITH CHECK (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'ADMIN'::text) OR ((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE) AND (min_stock_level = (0)::numeric))));
+
+CREATE POLICY "CSISS active users update products" ON "public"."products" AS PERMISSIVE FOR UPDATE TO authenticated
+  USING (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'ADMIN'::text) OR ((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE))))
+  WITH CHECK (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'ADMIN'::text) OR ((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE))));
 
 CREATE POLICY "CSISS admins delete unused products" ON "public"."products" AS PERMISSIVE FOR DELETE TO authenticated
   USING (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'ADMIN'::text) AND (NOT (EXISTS ( SELECT 1
    FROM inventory_batches b
   WHERE (b.product_id = products.product_id))))));
-
-CREATE POLICY "CSISS staff edit active products" ON "public"."products" AS PERMISSIVE FOR UPDATE TO authenticated
-  USING (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE)))
-  WITH CHECK (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE)));
-
-CREATE POLICY "CSISS staff insert products" ON "public"."products" AS PERMISSIVE FOR INSERT TO authenticated
-  WITH CHECK (((( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text) AND (is_active IS TRUE) AND (min_stock_level = (0)::numeric)));
 
 CREATE POLICY "exclude_supplier_accounts" ON "public"."products" AS RESTRICTIVE FOR ALL TO authenticated
   USING ((NOT (EXISTS ( SELECT 1
@@ -1168,23 +2918,13 @@ CREATE POLICY "Active users read reports" ON "public"."reports" AS PERMISSIVE FO
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
 
-CREATE POLICY "Admins read reports" ON "public"."reports" AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text)))));
-
-CREATE POLICY "Active users read transactions" ON "public"."stock_transactions" AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text)))));
-
 CREATE POLICY "Authenticated full access stock_transactions" ON "public"."stock_transactions" AS PERMISSIVE FOR ALL TO authenticated
-  USING (true)
-  WITH CHECK (true);
-
-CREATE POLICY "CSISS temporary development access" ON "public"."stock_transactions" AS PERMISSIVE FOR ALL TO anon
-  USING (true)
-  WITH CHECK (true);
+  USING ((EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))))
+  WITH CHECK (((user_id = ( SELECT auth.uid() AS uid)) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])))))));
 
 CREATE POLICY "exclude_supplier_accounts" ON "public"."stock_transactions" AS RESTRICTIVE FOR ALL TO authenticated
   USING ((NOT (EXISTS ( SELECT 1
@@ -1197,10 +2937,10 @@ CREATE POLICY "Active users read storage" ON "public"."storage_areas" AS PERMISS
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text)))));
 
 CREATE POLICY "CSISS admins update freezer limits" ON "public"."storage_areas" AS PERMISSIVE FOR UPDATE TO authenticated
-  USING (((storage_id = 1) AND (EXISTS ( SELECT 1
+  USING (((is_active = true) AND (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text))))))
-  WITH CHECK (((storage_id = 1) AND (min_temperature < max_temperature) AND (EXISTS ( SELECT 1
+  WITH CHECK (((is_active = true) AND (min_temperature >= ('-55'::integer)::numeric) AND (max_temperature <= (125)::numeric) AND (min_temperature < max_temperature) AND (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text))))));
 
@@ -1209,42 +2949,49 @@ CREATE POLICY "exclude_supplier_accounts" ON "public"."storage_areas" AS RESTRIC
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'SUPPLIER'::text))))));
 
-CREATE POLICY "Active users can read claim history" ON "public"."supplier_claim_history" AS PERMISSIVE FOR SELECT TO authenticated
+CREATE POLICY "Active users read permitted supplier claim history" ON "public"."supplier_claim_history" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = auth.uid()) AND (u.status = 'ACTIVE'::text)))));
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND ((u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])) OR ((u.role = 'SUPPLIER'::text) AND (EXISTS ( SELECT 1
+           FROM supplier_claims c
+          WHERE ((c.id = supplier_claim_history.claim_id) AND (c.supplier_id = u.supplier_id))))))))));
 
-CREATE POLICY "Staff and Admin can read all claims" ON "public"."supplier_claims" AS PERMISSIVE FOR SELECT TO authenticated
+CREATE POLICY "Active users read permitted supplier claims" ON "public"."supplier_claims" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = auth.uid()) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND ((u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])) OR ((u.role = 'SUPPLIER'::text) AND (u.supplier_id = supplier_claims.supplier_id)))))));
 
-CREATE POLICY "Suppliers can read their own claims" ON "public"."supplier_claims" AS PERMISSIVE FOR SELECT TO authenticated
+CREATE POLICY "Active admins delete suppliers" ON "public"."suppliers" AS PERMISSIVE FOR DELETE TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = auth.uid()) AND (u.status = 'ACTIVE'::text) AND (u.role = 'SUPPLIER'::text)))));
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text)))));
 
-CREATE POLICY "Active users manage suppliers" ON "public"."suppliers" AS PERMISSIVE FOR ALL TO authenticated
-  USING ((EXISTS ( SELECT 1
-   FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))))
+CREATE POLICY "Active admins insert suppliers" ON "public"."suppliers" AS PERMISSIVE FOR INSERT TO authenticated
   WITH CHECK ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text)))));
+
+CREATE POLICY "Active admins update suppliers" ON "public"."suppliers" AS PERMISSIVE FOR UPDATE TO authenticated
+  USING ((EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text)))))
+  WITH CHECK ((EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'ADMIN'::text)))));
 
 CREATE POLICY "Active users read suppliers" ON "public"."suppliers" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((EXISTS ( SELECT 1
    FROM users u
-  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text)))));
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))));
 
 CREATE POLICY "exclude_supplier_accounts" ON "public"."suppliers" AS RESTRICTIVE FOR ALL TO authenticated
   USING ((NOT (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'SUPPLIER'::text))))));
 
-CREATE POLICY "Active staff manage temperature alerts" ON "public"."system_alerts" AS PERMISSIVE FOR UPDATE TO authenticated
-  USING (((alert_type = ANY (ARRAY['TEMP_OUT_OF_RANGE'::text, 'SENSOR_OFFLINE'::text])) AND (( SELECT csiss_inventory_role() AS csiss_inventory_role) = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))
-  WITH CHECK (((alert_type = ANY (ARRAY['TEMP_OUT_OF_RANGE'::text, 'SENSOR_OFFLINE'::text])) AND (( SELECT csiss_inventory_role() AS csiss_inventory_role) = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))));
+CREATE POLICY "Active staff manage alerts" ON "public"."system_alerts" AS PERMISSIVE FOR UPDATE TO authenticated
+  USING (((alert_type = ANY (ARRAY['LOW_STOCK'::text, 'NEAR_EXPIRY'::text, 'EXPIRED'::text, 'TEMP_OUT_OF_RANGE'::text, 'SENSOR_OFFLINE'::text])) AND (( SELECT csiss_inventory_role() AS csiss_inventory_role) = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))))
+  WITH CHECK (((alert_type = ANY (ARRAY['LOW_STOCK'::text, 'NEAR_EXPIRY'::text, 'EXPIRED'::text, 'TEMP_OUT_OF_RANGE'::text, 'SENSOR_OFFLINE'::text])) AND (( SELECT csiss_inventory_role() AS csiss_inventory_role) = ANY (ARRAY['ADMIN'::text, 'STAFF'::text]))));
 
 CREATE POLICY "Active users read alerts" ON "public"."system_alerts" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((EXISTS ( SELECT 1
@@ -1279,13 +3026,30 @@ CREATE POLICY "Active users can read units" ON "public"."units" AS PERMISSIVE FO
 CREATE POLICY "CSISS users read own profile" ON "public"."users" AS PERMISSIVE FOR SELECT TO authenticated
   USING ((user_id = ( SELECT auth.uid() AS uid)));
 
-CREATE POLICY "Read own profile" ON "public"."users" AS PERMISSIVE FOR SELECT TO authenticated
-  USING ((user_id = ( SELECT auth.uid() AS uid)));
+CREATE POLICY "CSISS active admins delete claim qr" ON "storage"."objects" AS PERMISSIVE FOR DELETE TO authenticated
+  USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'claim-qr'::text) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text))))));
+
+CREATE POLICY "CSISS active admins upload claim qr" ON "storage"."objects" AS PERMISSIVE FOR INSERT TO authenticated
+  WITH CHECK (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'claim-qr'::text) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text))))));
 
 CREATE POLICY "CSISS active admins upload product images" ON "storage"."objects" AS PERMISSIVE FOR INSERT TO authenticated
   WITH CHECK (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (EXISTS ( SELECT 1
    FROM users u
   WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.role = 'ADMIN'::text) AND (u.status = 'ACTIVE'::text))))));
+
+CREATE POLICY "CSISS active staff delete product images" ON "storage"."objects" AS PERMISSIVE FOR DELETE TO authenticated
+  USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])))))));
+
+CREATE POLICY "CSISS active staff read claim qr" ON "storage"."objects" AS PERMISSIVE FOR SELECT TO authenticated
+  USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'claim-qr'::text) AND (EXISTS ( SELECT 1
+   FROM users u
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = ANY (ARRAY['ADMIN'::text, 'STAFF'::text])))))));
 
 CREATE POLICY "CSISS active users read product images" ON "storage"."objects" AS PERMISSIVE FOR SELECT TO authenticated
   USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (EXISTS ( SELECT 1
@@ -1297,6 +3061,15 @@ CREATE POLICY "CSISS staff read product images" ON "storage"."objects" AS PERMIS
 
 CREATE POLICY "CSISS staff upload product images" ON "storage"."objects" AS PERMISSIVE FOR INSERT TO authenticated
   WITH CHECK (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'products'::text) AND (( SELECT csiss_inventory_role() AS csiss_inventory_role) = 'STAFF'::text)));
+
+CREATE POLICY "CSISS suppliers read own claim qr" ON "storage"."objects" AS PERMISSIVE FOR SELECT TO authenticated
+  USING (((bucket_id = 'product-images'::text) AND ((storage.foldername(name))[1] = 'claim-qr'::text) AND (EXISTS ( SELECT 1
+   FROM (users u
+     JOIN supplier_claims c ON ((c.refund_qr_url = objects.name)))
+  WHERE ((u.user_id = ( SELECT auth.uid() AS uid)) AND (u.status = 'ACTIVE'::text) AND (u.role = 'SUPPLIER'::text) AND (c.supplier_id = COALESCE(u.supplier_id, ( SELECT s.supplier_id
+           FROM suppliers s
+          WHERE (s.user_id = u.user_id)
+         LIMIT 1))))))));
 
 -- -----------------------------------------------------------------------------
 -- 7. STORAGE BUCKETS

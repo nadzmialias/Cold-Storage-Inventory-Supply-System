@@ -33,9 +33,11 @@ class AuthViewModel(
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
     private var profileJob: Job? = null
+    private var quietRefreshJob: Job? = null
 
     fun onSignedOut() {
         profileJob?.cancel()
+        quietRefreshJob?.cancel()
         _uiState.value = AuthUiState()
     }
 
@@ -43,8 +45,9 @@ class AuthViewModel(
         // Block unfinished invite/reset sessions from entering MainActivity.
         if (PendingPasswordSetupGuard.isPending(appContext)) {
             profileJob?.cancel()
+            quietRefreshJob?.cancel()
             _uiState.update { it.copy(profile = null, isLoadingProfile = true) }
-            viewModelScope.launch {
+            profileJob = viewModelScope.launch {
                 repository.signOut()
                 PendingPasswordSetupGuard.clear(appContext)
                 _uiState.value = AuthUiState()
@@ -71,30 +74,47 @@ class AuthViewModel(
      */
     fun refreshProfileQuietly() {
         val current = _uiState.value
-        val userId = current.activeUserId ?: return
-        if (current.profile == null || current.isLoadingProfile) return
+        val expectedUserId = current.activeUserId
+        if (
+            expectedUserId == null ||
+            current.profile == null ||
+            current.isLoadingProfile ||
+            current.isSigningOut ||
+            quietRefreshJob?.isActive == true
+        ) return
 
-        viewModelScope.launch {
+        quietRefreshJob = viewModelScope.launch {
             try {
                 val updated = repository.getCurrentProfile()
+                val latest = _uiState.value
+                if (latest.isSigningOut || latest.activeUserId != expectedUserId) return@launch
+
                 if (
                     updated != null &&
                     updated.status == "ACTIVE" &&
                     updated.role in Authentication.ALLOWED_ROLES
                 ) {
                     _uiState.update {
-                        it.copy(
-                            profile = updated,
-                            userEmail = repository.currentUserEmail()
-                        )
+                        if (it.isSigningOut || it.activeUserId != expectedUserId) {
+                            it
+                        } else {
+                            it.copy(
+                                profile = updated,
+                                userEmail = repository.currentUserEmail()
+                            )
+                        }
                     }
                 } else {
                     _uiState.update {
-                        it.copy(
-                            profile = null,
-                            isUnauthorized = true,
-                            profileError = "This account is no longer active or authorized for CSISS."
-                        )
+                        if (it.isSigningOut || it.activeUserId != expectedUserId) {
+                            it
+                        } else {
+                            it.copy(
+                                profile = null,
+                                isUnauthorized = true,
+                                profileError = "This account is no longer active or authorized for CSISS."
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -124,6 +144,7 @@ class AuthViewModel(
     fun signOut(appContext: Context) {
         if (_uiState.value.isSigningOut) return
         profileJob?.cancel()
+        quietRefreshJob?.cancel()
         viewModelScope.launch {
             _uiState.update { it.copy(isSigningOut = true) }
             try {

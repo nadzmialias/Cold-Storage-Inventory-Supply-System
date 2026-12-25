@@ -7,6 +7,7 @@ import com.csiss.inventory.data.Reorder
 import com.csiss.inventory.data.ReorderHistory
 import com.csiss.inventory.data.ReorderOptions
 import com.csiss.inventory.data.ReorderRepository
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.loadInventoryProducts
 import com.csiss.inventory.ui.inventory.Product
 import kotlinx.coroutines.CancellationException
@@ -48,8 +49,6 @@ internal data class ReorderUiState(
     val event: ReorderEvent? = null
 ) {
     val isSupplier: Boolean get() = options?.role == "SUPPLIER"
-    val isAdmin: Boolean get() = options?.role == "ADMIN"
-    val isStaffOrAdmin: Boolean get() = options?.role in setOf("ADMIN", "STAFF")
 
     fun canEditOrCancel(reorder: Reorder): Boolean {
         val opts = options ?: return false
@@ -70,13 +69,10 @@ class ReorderViewModel : ViewModel() {
 
     private var refreshJob: Job? = null
     private var detailJob: Job? = null
-    private var initialLoadTriggered = false
 
-    fun loadIfNeeded() {
-        if (!initialLoadTriggered) {
-            initialLoadTriggered = true
-            reload()
-        }
+    fun refreshOnScreenOpen(selectedReorderId: Long? = null) {
+        if (_uiState.value.isSubmitting || refreshJob?.isActive == true) return
+        reload(selectedReorderId = selectedReorderId)
     }
 
     fun reload(selectedReorderId: Long? = null) {
@@ -84,20 +80,27 @@ class ReorderViewModel : ViewModel() {
         refreshJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, loadError = null) }
             try {
-                val (loadedOptions, loadedRows) = coroutineScope {
+                val (loadedOptions, loadedRows, preloadedProducts) = coroutineScope {
                     val optionsDeferred = async { repository.options() }
                     val rowsDeferred = async { repository.requests() }
-                    optionsDeferred.await() to rowsDeferred.await()
+                    val productsDeferred = async {
+                        try {
+                            loadInventoryProducts(active = true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w("ReorderLoad", "Failed to load active inventory products", e)
+                            null
+                        }
+                    }
+                    Triple(
+                        optionsDeferred.await(),
+                        rowsDeferred.await(),
+                        productsDeferred.await()
+                    )
                 }
                 val loadedProducts = if (loadedOptions.role in setOf("ADMIN", "STAFF")) {
-                    try {
-                        loadInventoryProducts(active = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w("ReorderLoad", "Failed to load active inventory products", e)
-                        _uiState.value.inventoryProducts
-                    }
+                    preloadedProducts ?: _uiState.value.inventoryProducts
                 } else {
                     null
                 }
@@ -189,7 +192,7 @@ class ReorderViewModel : ViewModel() {
                         state.copy(
                             detail = state.detail.copy(
                                 isLoading = false,
-                                error = "Unable to load status history."
+                                error = friendlyError(e, "Unable to load status history.")
                             )
                         )
                     }
@@ -309,23 +312,6 @@ class ReorderViewModel : ViewModel() {
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .substringBefore("Code:")
-            .substringBefore("\n")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 240 &&
-            !raw.contains("http://", ignoreCase = true) &&
-            !raw.contains("https://", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

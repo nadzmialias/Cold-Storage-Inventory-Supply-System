@@ -30,7 +30,10 @@ data class StorageArea(
     val minTemperature: Double,
 
     @SerialName("max_temperature")
-    val maxTemperature: Double
+    val maxTemperature: Double,
+
+    @SerialName("is_active")
+    val isActive: Boolean = true
 )
 
 @Serializable

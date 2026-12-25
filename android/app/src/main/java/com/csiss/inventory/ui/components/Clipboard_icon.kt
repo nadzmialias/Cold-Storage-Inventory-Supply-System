@@ -1,4 +1,6 @@
-package com.csiss.inventory.ui.components/*
+package com.csiss.inventory.ui.components
+
+/*
 MIT License
 
 Copyright (c) 2020 Microsoft Corporation
@@ -27,12 +29,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
+// Bullets positioned on the left (LTR) for English navigation; property name retained for callers.
 val FluentuiSystemIconsClipboardBulletListRtl: ImageVector
     get() {
         if (_FluentuiSystemIconsClipboardBulletListRtl != null) return _FluentuiSystemIconsClipboardBulletListRtl!!
-        
+
         _FluentuiSystemIconsClipboardBulletListRtl = ImageVector.Builder(
-            name = "clipboard-bullet-list-rtl",
+            name = "clipboard-bullet-list-ltr",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
             viewportWidth = 20f,
@@ -41,47 +44,49 @@ val FluentuiSystemIconsClipboardBulletListRtl: ImageVector
             path(
                 fill = SolidColor(Color.Black)
             ) {
-                moveTo(12.75f, 9.25f)
-                curveTo(12.3358f, 9.25f, 12f, 8.91421f, 12f, 8.5f)
-                curveTo(12f, 8.08579f, 12.3358f, 7.75f, 12.75f, 7.75f)
-                curveTo(13.1642f, 7.75f, 13.5f, 8.08579f, 13.5f, 8.5f)
-                curveTo(13.5f, 8.91421f, 13.1642f, 9.25f, 12.75f, 9.25f)
+                // Left-side bullets (x = 7.25, r = 0.75)
+                moveTo(7.25f, 9.25f)
+                curveTo(6.8358f, 9.25f, 6.5f, 8.91421f, 6.5f, 8.5f)
+                curveTo(6.5f, 8.08579f, 6.8358f, 7.75f, 7.25f, 7.75f)
+                curveTo(7.6642f, 7.75f, 8f, 8.08579f, 8f, 8.5f)
+                curveTo(8f, 8.91421f, 7.6642f, 9.25f, 7.25f, 9.25f)
                 close()
-                moveTo(12.75f, 12.25f)
-                curveTo(12.3358f, 12.25f, 12f, 11.9142f, 12f, 11.5f)
-                curveTo(12f, 11.0858f, 12.3358f, 10.75f, 12.75f, 10.75f)
-                curveTo(13.1642f, 10.75f, 13.5f, 11.0858f, 13.5f, 11.5f)
-                curveTo(13.5f, 11.9142f, 13.1642f, 12.25f, 12.75f, 12.25f)
+                moveTo(7.25f, 12.25f)
+                curveTo(6.8358f, 12.25f, 6.5f, 11.9142f, 6.5f, 11.5f)
+                curveTo(6.5f, 11.0858f, 6.8358f, 10.75f, 7.25f, 10.75f)
+                curveTo(7.6642f, 10.75f, 8f, 11.0858f, 8f, 11.5f)
+                curveTo(8f, 11.9142f, 7.6642f, 12.25f, 7.25f, 12.25f)
                 close()
-                moveTo(12f, 14.5f)
-                curveTo(12f, 14.9142f, 12.3358f, 15.25f, 12.75f, 15.25f)
-                curveTo(13.1642f, 15.25f, 13.5f, 14.9142f, 13.5f, 14.5f)
-                curveTo(13.5f, 14.0858f, 13.1642f, 13.75f, 12.75f, 13.75f)
-                curveTo(12.3358f, 13.75f, 12f, 14.0858f, 12f, 14.5f)
+                moveTo(6.5f, 14.5f)
+                curveTo(6.5f, 14.9142f, 6.8358f, 15.25f, 7.25f, 15.25f)
+                curveTo(7.6642f, 15.25f, 8f, 14.9142f, 8f, 14.5f)
+                curveTo(8f, 14.0858f, 7.6642f, 13.75f, 7.25f, 13.75f)
+                curveTo(6.8358f, 13.75f, 6.5f, 14.0858f, 6.5f, 14.5f)
                 close()
-                moveTo(11f, 8.5f)
-                curveTo(11f, 8.22386f, 10.7761f, 8f, 10.5f, 8f)
-                horizontalLineTo(7f)
-                curveTo(6.72386f, 8f, 6.5f, 8.22386f, 6.5f, 8.5f)
-                curveTo(6.5f, 8.77614f, 6.72386f, 9f, 7f, 9f)
-                horizontalLineTo(10.5f)
-                curveTo(10.7761f, 9f, 11f, 8.77614f, 11f, 8.5f)
+                // Right-side lines (x = 9.0..13.5)
+                moveTo(9f, 8.5f)
+                curveTo(9f, 8.22386f, 9.22386f, 8f, 9.5f, 8f)
+                horizontalLineTo(13f)
+                curveTo(13.2761f, 8f, 13.5f, 8.22386f, 13.5f, 8.5f)
+                curveTo(13.5f, 8.77614f, 13.2761f, 9f, 13f, 9f)
+                horizontalLineTo(9.5f)
+                curveTo(9.22386f, 9f, 9f, 8.77614f, 9f, 8.5f)
                 close()
-                moveTo(11f, 11.5f)
-                curveTo(11f, 11.2239f, 10.7761f, 11f, 10.5f, 11f)
-                horizontalLineTo(7f)
-                curveTo(6.72386f, 11f, 6.5f, 11.2239f, 6.5f, 11.5f)
-                curveTo(6.5f, 11.7761f, 6.72386f, 12f, 7f, 12f)
-                horizontalLineTo(10.5f)
-                curveTo(10.7761f, 12f, 11f, 11.7761f, 11f, 11.5f)
+                moveTo(9f, 11.5f)
+                curveTo(9f, 11.2239f, 9.22386f, 11f, 9.5f, 11f)
+                horizontalLineTo(13f)
+                curveTo(13.2761f, 11f, 13.5f, 11.2239f, 13.5f, 11.5f)
+                curveTo(13.5f, 11.7761f, 13.2761f, 12f, 13f, 12f)
+                horizontalLineTo(9.5f)
+                curveTo(9.22386f, 12f, 9f, 11.7761f, 9f, 11.5f)
                 close()
-                moveTo(11f, 14.5f)
-                curveTo(11f, 14.2239f, 10.7761f, 14f, 10.5f, 14f)
-                horizontalLineTo(7f)
-                curveTo(6.72386f, 14f, 6.5f, 14.2239f, 6.5f, 14.5f)
-                curveTo(6.5f, 14.7761f, 6.72386f, 15f, 7f, 15f)
-                horizontalLineTo(10.5f)
-                curveTo(10.7761f, 15f, 11f, 14.7761f, 11f, 14.5f)
+                moveTo(9f, 14.5f)
+                curveTo(9f, 14.2239f, 9.22386f, 14f, 9.5f, 14f)
+                horizontalLineTo(13f)
+                curveTo(13.2761f, 14f, 13.5f, 14.2239f, 13.5f, 14.5f)
+                curveTo(13.5f, 14.7761f, 13.2761f, 15f, 13f, 15f)
+                horizontalLineTo(9.5f)
+                curveTo(9.22386f, 15f, 9f, 14.7761f, 9f, 14.5f)
                 close()
                 moveTo(8.5f, 2f)
                 curveTo(7.84689f, 2f, 7.29127f, 2.4174f, 7.08535f, 3f)

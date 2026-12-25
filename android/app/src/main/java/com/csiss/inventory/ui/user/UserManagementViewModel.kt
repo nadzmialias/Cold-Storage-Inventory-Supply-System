@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.ManagedUser
 import com.csiss.inventory.data.UserDraft
 import com.csiss.inventory.data.UserManagementRepository
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +35,8 @@ class UserManagementViewModel(
     private val _uiState = MutableStateFlow(UserManagementUiState())
     val uiState: StateFlow<UserManagementUiState> = _uiState.asStateFlow()
 
+    private var loadJob: Job? = null
+
     init {
         loadUsers()
     }
@@ -45,7 +49,8 @@ class UserManagementViewModel(
     }
 
     private fun loadUsers() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
                 val loaded = repository.loadUsers()
@@ -75,8 +80,9 @@ class UserManagementViewModel(
         draft: UserDraft
     ) {
         if (_uiState.value.isSaving) return
+        loadJob?.cancel()
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, error = null) }
+            _uiState.update { it.copy(isLoading = false, isSaving = true, error = null) }
             try {
                 if (editingId == null) {
                     repository.inviteUser(draft)
@@ -140,8 +146,9 @@ class UserManagementViewModel(
         newStatus: String
     ) {
         if (_uiState.value.isSaving) return
+        loadJob?.cancel()
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, error = null) }
+            _uiState.update { it.copy(isLoading = false, isSaving = true, error = null) }
             try {
                 repository.changeStatus(userId, newStatus)
             } catch (e: CancellationException) {
@@ -190,12 +197,6 @@ class UserManagementViewModel(
         _uiState.update { it.copy(error = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message?.trim().orEmpty()
-        return if (raw.isNotEmpty() && !raw.contains("http", ignoreCase = true) && !raw.contains("Exception")) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

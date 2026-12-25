@@ -37,6 +37,7 @@ internal fun ProductList(
     onSelect: (Long) -> Unit,
     onRefresh: () -> Unit,
     isRefreshing: Boolean,
+    hasLoadedOnce: Boolean = true,
     showArchived: Boolean,
     onShowArchived: (Boolean) -> Unit
 ) {
@@ -59,9 +60,13 @@ internal fun ProductList(
     val searchTerm = search.trim()
     val hasFilters = selectedStatus != null || selectedCategory != null
     val filtered = visibleProducts.filter { product ->
-        product.name.contains(searchTerm, ignoreCase = true) &&
-                (selectedCategory == null || product.category.trim() == selectedCategory) &&
-                (selectedStatus == null || product.status(today).name == selectedStatus)
+        val matchesQuery = searchTerm.isEmpty() ||
+            product.name.contains(searchTerm, ignoreCase = true) ||
+            product.code.contains(searchTerm, ignoreCase = true) ||
+            product.category.contains(searchTerm, ignoreCase = true)
+        matchesQuery &&
+            (selectedCategory == null || product.category.trim() == selectedCategory) &&
+            (selectedStatus == null || product.status(today).name == selectedStatus)
     }
 
     val statusOptions = listOf(
@@ -115,6 +120,14 @@ internal fun ProductList(
             }
 
             item {
+                val restockCount = visibleProducts.count { product ->
+                    val status = product.status(today)
+                    status == StockStatus.Low || status == StockStatus.Out
+                }
+                val expiryCount = visibleProducts.count { product ->
+                    val status = product.status(today)
+                    status == StockStatus.Near || status == StockStatus.Expired
+                }
                 SummaryStatsCard(
                     stats = listOf(
                         SummaryStat(
@@ -123,22 +136,16 @@ internal fun ProductList(
                         ),
                         SummaryStat(
                             label = "NEEDS RESTOCK",
-                            value = visibleProducts.count { product ->
-                                val status = product.status(today)
-                                status == StockStatus.Low || status == StockStatus.Out
-                            }.toString(),
-                            valueColor = Color(0xFFFFB7C5)
+                            value = restockCount.toString(),
+                            valueColor = if (restockCount > 0) Color(0xFFFFB7C5) else Color.White
                         ),
                         SummaryStat(
                             label = "EXPIRY ALERTS",
-                            value = visibleProducts.count { product ->
-                                val status = product.status(today)
-                                status == StockStatus.Near || status == StockStatus.Expired
-                            }.toString(),
-                            valueColor = Color(0xFF9BE8CA)
+                            value = expiryCount.toString(),
+                            valueColor = if (expiryCount > 0) Color(0xFFFDE68A) else Color(0xFF9BE8CA)
                         )
                     ),
-                    showPlaceholders = isRefreshing && products.isEmpty()
+                    showPlaceholders = !hasLoadedOnce
                 )
             }
 
@@ -216,7 +223,7 @@ internal fun ProductList(
                 )
             }
 
-            if (filtered.isEmpty() && !isRefreshing) {
+            if (hasLoadedOnce && filtered.isEmpty() && !isRefreshing) {
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),

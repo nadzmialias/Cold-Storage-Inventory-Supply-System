@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.CategoryOption
 import com.csiss.inventory.data.UnitOption
 import com.csiss.inventory.data.changeInventoryProductState
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.insertInventoryProduct
 import com.csiss.inventory.data.loadInventoryProducts
 import com.csiss.inventory.data.updateInventoryProduct
@@ -48,10 +49,16 @@ internal class InventoryViewModel : ViewModel() {
         refresh()
     }
 
+    fun refreshOnScreenOpen() {
+        val state = _uiState.value
+        if (state.isSaving || state.actionSaving || loadJob?.isActive == true) return
+        refresh()
+    }
+
     fun refresh() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
+            _uiState.update { it.copy(isRefreshing = true, loadError = "") }
             try {
                 val loaded = loadInventoryProducts(active = null)
                 _uiState.update {
@@ -69,7 +76,10 @@ internal class InventoryViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
-                        loadError = "Unable to load inventory. Check your connection and pull to refresh."
+                        loadError = friendlySupabaseError(
+                            e,
+                            "Unable to load inventory. Check your connection and pull to refresh."
+                        )
                     )
                 }
             }
@@ -118,7 +128,8 @@ internal class InventoryViewModel : ViewModel() {
                         minimum = minimum.takeIf { isAdmin },
                         description = description,
                         resolver = resolver,
-                        photo = photo
+                        photo = photo,
+                        previousImagePath = editing.imagePath
                     )
 
                     _uiState.update { state ->
@@ -169,7 +180,11 @@ internal class InventoryViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.update { it.copy(actionSaving = true, actionError = "") }
             try {
-                changeInventoryProductState(product.id, action)
+                changeInventoryProductState(
+                    productId = product.id,
+                    action = action,
+                    imagePath = product.imagePath
+                )
                 _uiState.update { state ->
                     val updatedList = if (action == "delete") {
                         state.products.filterNot { it.id == product.id }
@@ -197,7 +212,10 @@ internal class InventoryViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         actionSaving = false,
-                        actionError = "Couldn't ${action.lowercase()} this product. Refresh and try again."
+                        actionError = friendlySupabaseError(
+                            e,
+                            "Couldn't ${action.lowercase()} this product. Refresh and try again."
+                        )
                     )
                 }
             }
@@ -216,20 +234,6 @@ internal class InventoryViewModel : ViewModel() {
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 140 &&
-            !raw.contains("http", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

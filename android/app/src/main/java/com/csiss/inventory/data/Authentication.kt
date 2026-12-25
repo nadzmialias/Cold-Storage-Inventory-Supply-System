@@ -120,7 +120,23 @@ class Authentication {
             throw e
         } catch (_: Exception) {
             // Fall back to clearing local tokens so Sign Out always succeeds offline.
-            runCatching { client.auth.signOut(SignOutScope.LOCAL) }
+            try {
+                client.auth.signOut(SignOutScope.LOCAL)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Local token clear best-effort fallback.
+            }
+        }
+    }
+
+    suspend fun signOutLocalOnly() {
+        try {
+            client.auth.signOut(SignOutScope.LOCAL)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Ignore local clear errors.
         }
     }
 }

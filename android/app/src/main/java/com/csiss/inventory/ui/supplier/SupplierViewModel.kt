@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.SupplierActionException
 import com.csiss.inventory.data.deleteSupplierData
+import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.inviteAndInsertSupplierData
 import com.csiss.inventory.data.loadSuppliersData
 import com.csiss.inventory.data.setSupplierActiveData
@@ -53,6 +54,13 @@ class SupplierViewModel : ViewModel() {
         }
     }
 
+    fun refreshOnScreenOpen() {
+        val state = _uiState.value
+        if (state.isSaving || state.isToggling || state.isDeleting || refreshJob?.isActive == true) return
+        initialLoadTriggered = true
+        refresh()
+    }
+
     fun refresh() {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -74,7 +82,10 @@ class SupplierViewModel : ViewModel() {
                 _uiState.update {
                     it.copy(
                         isRefreshing = false,
-                        loadError = "Couldn't load suppliers. Check your connection and pull to refresh."
+                        loadError = friendlySupabaseError(
+                            e,
+                            "Couldn't load suppliers. Check your connection and pull to refresh."
+                        )
                     )
                 }
             }

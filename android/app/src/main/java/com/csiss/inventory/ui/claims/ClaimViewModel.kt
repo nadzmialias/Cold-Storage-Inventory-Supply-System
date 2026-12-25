@@ -11,6 +11,7 @@ import com.csiss.inventory.data.ClaimOptions
 import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.data.SupplierClaim
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -138,6 +139,12 @@ class ClaimViewModel(
         }
     }
 
+    fun refreshOnScreenOpen() {
+        if (_uiState.value.isSubmitting || loadJob?.isActive == true) return
+        initialLoadTriggered = true
+        load()
+    }
+
     fun load() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
@@ -226,7 +233,7 @@ class ClaimViewModel(
                         state.copy(
                             detail = state.detail.copy(
                                 isLoading = false,
-                                error = "Unable to load status history."
+                                error = friendlyError(e, "Unable to load status history.")
                             )
                         )
                     }
@@ -398,9 +405,9 @@ class ClaimViewModel(
                     msg.contains("row-level security", ignoreCase = true) ||
                         msg.contains("403", ignoreCase = true) ||
                         msg.contains("Unauthorized", ignoreCase = true) ->
-                        "Upload blocked by Supabase Storage permissions. Ensure migration 20261214173000 is applied and your account is an active Admin."
+                        "Permission denied while uploading the QR image. Please sign in with an active Admin account and try again."
                     msg.contains("supplier_claim_select_resolution", ignoreCase = true) ->
-                        "Database function supplier_claim_select_resolution is missing. Run migration 20261214173000 in Supabase SQL Editor."
+                        "Resolution service is temporarily unavailable. Please try again later or contact your administrator."
                     else -> friendlyError(
                         e,
                         "Unable to save resolution selection. Please check the QR image and try again."
@@ -438,22 +445,6 @@ class ClaimViewModel(
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .substringBefore("\n")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 220 &&
-            !raw.contains("http://", ignoreCase = true) &&
-            !raw.contains("https://", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

@@ -1,26 +1,12 @@
-import { createClient } from "npm:@supabase/supabase-js@2";
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function jsonResponse(
-  body: Record<string, unknown>,
-  status: number
-): Response {
-  return Response.json(body, { status });
-}
-
-function getServiceKey(): string | undefined {
-  try {
-    const raw = Deno.env.get("SUPABASE_SECRET_KEYS");
-    if (raw) {
-      const secretKeys = JSON.parse(raw) as Record<string, string>;
-      if (secretKeys["default"]) return secretKeys["default"];
-    }
-  } catch (err) {
-    console.error("Invalid SUPABASE_SECRET_KEYS JSON:", err);
-  }
-  return Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-}
+import {
+  createAdminClient,
+  EMAIL_REGEX,
+  isValidPhone,
+  jsonResponse,
+  parseJsonObject,
+  PERMANENT_BAN_DURATION,
+  requireActiveAdmin,
+} from "../_shared/common.ts";
 
 Deno.serve(async (req: Request) => {
   try {
@@ -28,64 +14,26 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ code: "METHOD_NOT_ALLOWED", message: "Method not allowed." }, 405);
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL");
-    const serviceKey = getServiceKey();
-    if (!supabaseUrl || !serviceKey) {
+    const admin = createAdminClient();
+    if (!admin) {
       return jsonResponse({ code: "SERVER_ERROR", message: "Server configuration error." }, 500);
     }
 
-    const token = req.headers
-      .get("authorization")
-      ?.match(/^Bearer\s+(.+)$/i)?.[1]
-      ?.trim();
-
-    if (!token) {
-      return jsonResponse({ code: "UNAUTHORIZED", message: "Authentication required." }, 401);
-    }
-
-    const admin = createClient(supabaseUrl, serviceKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
+    const auth = await requireActiveAdmin(req, admin, {
+      forbiddenMessage: "Only administrators can manage suppliers.",
     });
+    if (!auth.ok) return auth.response;
 
-    // 1. Verify caller is an ACTIVE ADMIN
-    const {
-      data: { user: caller },
-      error: authErr,
-    } = await admin.auth.getUser(token);
-
-    if (authErr || !caller) {
-      return jsonResponse({ code: "UNAUTHORIZED", message: "Invalid session." }, 401);
-    }
-
-    const { data: callerProfile, error: profileErr } = await admin
-      .from("users")
-      .select("role, status")
-      .eq("user_id", caller.id)
-      .maybeSingle();
-
-    if (
-      profileErr ||
-      !callerProfile ||
-      callerProfile.status !== "ACTIVE" ||
-      callerProfile.role !== "ADMIN"
-    ) {
+    const parsed = await parseJsonObject(req);
+    if (!parsed.ok) {
       return jsonResponse(
-        { code: "FORBIDDEN", message: "Only administrators can manage suppliers." },
-        403
+        parsed.kind === "invalid_json"
+          ? { code: "INVALID_JSON", message: "Invalid JSON." }
+          : { code: "VALIDATION_ERROR", message: "Invalid request body." },
+        400
       );
     }
-
-    // 2. Parse request body
-    let body: Record<string, unknown>;
-    try {
-      const parsed = await req.json();
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return jsonResponse({ code: "VALIDATION_ERROR", message: "Invalid request body." }, 400);
-      }
-      body = parsed as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ code: "INVALID_JSON", message: "Invalid JSON." }, 400);
-    }
+    const body = parsed.body;
 
     const action = String(body.action ?? "");
     const supplierId = Number(body.supplier_id);
@@ -93,7 +41,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ code: "VALIDATION_ERROR", message: "Valid supplier_id is required." }, 400);
     }
 
-    // Load current supplier & find any linked portal user(s)
     const { data: existing, error: fetchErr } = await admin
       .from("suppliers")
       .select("supplier_id, supplier_name, contact_person, phone, email, address, is_active, created_at, user_id")
@@ -119,7 +66,6 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // --- ACTION: UPDATE SUPPLIER ---
     if (action === "update") {
       const supplierName = typeof body.supplier_name === "string" ? body.supplier_name.trim() : "";
       const contactPerson = typeof body.contact_person === "string" ? body.contact_person.trim() : "";
@@ -139,8 +85,7 @@ Deno.serve(async (req: Request) => {
           400
         );
       }
-      const phoneDigits = phone.replace(/\D/g, "");
-      if (phone.length > 20 || phoneDigits.length < 7 || phoneDigits.length > 15) {
+      if (!isValidPhone(phone)) {
         return jsonResponse(
           { code: "VALIDATION_ERROR", message: "Enter a valid phone number (7–15 digits, max 20 characters)." },
           400
@@ -153,7 +98,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Keep Supabase Auth email in sync when updating a linked supplier's email
+      // Keep Supabase Auth email in sync when updating a linked supplier's email.
       const currentEmail = (existing.email ?? "").trim().toLowerCase();
       if (email !== currentEmail && typeof existing.user_id === "string" && existing.user_id) {
         const { error: authUpdateErr } = await admin.auth.admin.updateUserById(
@@ -193,7 +138,6 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ success: true, supplier: updated, message: "Supplier updated." }, 200);
     }
 
-    // --- ACTION: ACTIVATE / DEACTIVATE SUPPLIER + SYNC PORTAL ACCOUNT ---
     if (action === "status") {
       if (typeof body.is_active !== "boolean") {
         return jsonResponse({ code: "VALIDATION_ERROR", message: "is_active boolean is required." }, 400);
@@ -212,9 +156,8 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ code: "STATUS_FAILED", message: "Failed to update supplier status." }, 500);
       }
 
-      // Sync linked SUPPLIER portal user status + Supabase Auth ban state
       const newStatus = isActive ? "ACTIVE" : "INACTIVE";
-      const banDuration = isActive ? "none" : "876000h";
+      const banDuration = isActive ? "none" : PERMANENT_BAN_DURATION;
 
       for (const uid of linkedUserIds) {
         const { error: uErr } = await admin
@@ -240,10 +183,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // --- ACTION: DELETE SUPPLIER + CLEAN UP LINKED PORTAL ACCOUNT ---
     if (action === "delete") {
-      // Unlink public.users.supplier_id temporarily only AFTER checking if batches/reorders/claims block delete
-      // First check if any business records reference this supplier
       const [batchCheck, reorderCheck, claimCheck] = await Promise.all([
         admin.from("inventory_batches").select("batch_id", { count: "exact", head: true }).eq("supplier_id", supplierId),
         admin.from("reorders").select("id", { count: "exact", head: true }).eq("supplier_id", supplierId),
@@ -264,7 +204,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Detach users.supplier_id so FK doesn't block supplier delete
+      // Detach users.supplier_id so the foreign key does not block supplier deletion.
       if (linkedUserIds.size > 0) {
         const { error: detachErr } = await admin
           .from("users")
@@ -283,7 +223,6 @@ Deno.serve(async (req: Request) => {
 
       if (delSupplierErr) {
         console.error("public.suppliers delete failed:", delSupplierErr);
-        // Re-attach supplier_id if delete failed
         for (const uid of linkedUserIds) {
           await admin.from("users").update({ supplier_id: supplierId }).eq("user_id", uid);
         }
@@ -297,7 +236,7 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Clean up linked SUPPLIER auth/profile accounts so email/username aren't permanently orphaned
+      // Clean up linked portal accounts; ban instead of deleting if historical rows reference user_id.
       for (const uid of linkedUserIds) {
         const { error: delProfileErr } = await admin
           .from("users")
@@ -306,9 +245,8 @@ Deno.serve(async (req: Request) => {
           .eq("role", "SUPPLIER");
 
         if (delProfileErr) {
-          // If historical rows reference this user_id, deactivate & ban instead of leaving active
           await admin.from("users").update({ status: "INACTIVE" }).eq("user_id", uid);
-          await admin.auth.admin.updateUserById(uid, { ban_duration: "876000h" });
+          await admin.auth.admin.updateUserById(uid, { ban_duration: PERMANENT_BAN_DURATION });
         } else {
           const { error: delAuthErr } = await admin.auth.admin.deleteUser(uid);
           if (delAuthErr) console.error("Failed to delete supplier auth account:", delAuthErr);

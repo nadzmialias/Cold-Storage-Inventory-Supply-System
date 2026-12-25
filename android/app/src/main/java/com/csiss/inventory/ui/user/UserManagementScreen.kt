@@ -37,15 +37,15 @@ private val IceBlue = Color(0xFF34B9DB)
 private val IceBlueSoft = Color(0xFFE6F6FB)
 private val Background = Color(0xFFF1F6FB)
 private val Ink = Color(0xFF182B48)
-private val Muted = Color(0xFF718198)
+private val Muted = Color(0xFF506583)
 private val CardBorder = Color(0xFFE0E6EF)
 private val DividerColor = Color(0xFFEDF2F7)
 private val AvatarBg = Color(0xFFEAF2FA)
-private val Red = Color(0xFFE45465)
+private val Red = Color(0xFFC81E32)
 private val RedDark = Color(0xFFB42332)
 private val RedBg = Color(0xFFFDECEF)
 private val RedBorder = Color(0xFFF7B8C0)
-private val Green = Color(0xFF159C76)
+private val Green = Color(0xFF117A5C)
 private val GreenDark = Color(0xFF117A5C)
 private val GreenBg = Color(0xFFE3F7F0)
 private val NeutralBadge = Color(0xFF495A70)
@@ -364,7 +364,14 @@ fun UserManagementScreen(
         )
     }
 
-    if (confirmStatus && selected != null) {
+    // Close confirmation dialog if an error arrives so dialogs never stack.
+    LaunchedEffect(uiState.error) {
+        if (uiState.error != null) {
+            confirmStatus = false
+        }
+    }
+
+    if (confirmStatus && selected != null && uiState.error == null) {
         val target = selected
         val isDeactivating = target.status == "ACTIVE"
         val newStatus = if (isDeactivating) "INACTIVE" else "ACTIVE"
@@ -634,7 +641,9 @@ private fun UserDetails(
     val roleLabel = formatUserRole(user.role)
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -865,7 +874,9 @@ private fun UserForm(
     val valid = nameValid && usernameValid && emailValid
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {

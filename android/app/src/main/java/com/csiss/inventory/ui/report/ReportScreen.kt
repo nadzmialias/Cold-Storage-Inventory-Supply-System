@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -45,6 +46,7 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,7 +96,9 @@ private val ControlShape = RoundedCornerShape(10.dp)
 private val SegmentShape = RoundedCornerShape(8.dp)
 private val TagShape = RoundedCornerShape(6.dp)
 private val TabularDigitsStyle = TextStyle(fontFeatureSettings = "tnum")
+private val MalaysiaZone = ZoneId.of("Asia/Kuala_Lumpur")
 private val DisplayDateFormat = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
+private val GeneratedAtFormat = DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,13 +106,27 @@ fun ReportScreen(
     viewModel: ReportViewModel = viewModel()
 ) {
     val context = LocalContext.current
+    val isPreview = androidx.compose.ui.platform.LocalInspectionMode.current
     val uiState by viewModel.uiState.collectAsState()
     val pullToRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(isPreview) {
+        if (!isPreview) {
+            viewModel.refreshOnScreenOpen()
+        }
+    }
+
+    LaunchedEffect(uiState.lastExport) {
+        if (uiState.lastExport != null) {
+            listState.animateScrollToItem(2)
+        }
+    }
 
     var selectedTypeName by rememberSaveable { mutableStateOf(ReportType.INVENTORY.dbValue) }
     var selectedFormatName by rememberSaveable { mutableStateOf(ReportFormat.PDF.dbValue) }
-    var startDateIso by rememberSaveable { mutableStateOf(LocalDate.now().minusDays(7).toString()) }
-    var endDateIso by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
+    var startDateIso by rememberSaveable { mutableStateOf(LocalDate.now(MalaysiaZone).minusDays(7).toString()) }
+    var endDateIso by rememberSaveable { mutableStateOf(LocalDate.now(MalaysiaZone).toString()) }
     var useAllTime by rememberSaveable { mutableStateOf(false) }
     var historyFilter by rememberSaveable { mutableStateOf("ALL") }
     var openError by remember { mutableStateOf<String?>(null) }
@@ -142,17 +160,19 @@ fun ReportScreen(
         }
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Analytics & exports",
-                        color = Slate,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        text = "ANALYTICS & EXPORTS",
+                        color = Color(0xFF506583),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp
                     )
                     Text(
                         text = "Reports",
@@ -181,7 +201,7 @@ fun ReportScreen(
                             useAllTime = true
                         } else {
                             useAllTime = false
-                            val today = LocalDate.now()
+                            val today = LocalDate.now(MalaysiaZone)
                             startDateIso = today.minusDays(days.toLong()).toString()
                             endDateIso = today.toString()
                         }
@@ -223,7 +243,9 @@ fun ReportScreen(
                             }
                         },
                         onShare = {
-                            shareExportedFile(context, exported)
+                            if (!shareExportedFile(context, exported)) {
+                                openError = "Unable to open the share sheet on this device."
+                            }
                         },
                         onDismiss = {
                             viewModel.clearLastExport()
@@ -233,12 +255,19 @@ fun ReportScreen(
                 }
             }
 
-            val displayError = openError ?: uiState.error
+            val displayError = openError ?: uiState.error ?: uiState.loadError
             if (!displayError.isNullOrBlank()) {
+                val isLoadFailureOnly = openError == null && uiState.error == null && uiState.loadError != null
                 item {
                     ReportErrorBanner(
                         message = displayError,
-                        onRetry = if (uiState.error != null) ({ viewModel.refresh() }) else null
+                        onRetry = if (isLoadFailureOnly) ({ viewModel.refresh() }) else null,
+                        onDismiss = if (!isLoadFailureOnly) {
+                            {
+                                openError = null
+                                viewModel.clearError()
+                            }
+                        } else null
                     )
                 }
             }
@@ -297,6 +326,8 @@ fun ReportScreen(
                         subtitle = null
                     )
                 }
+            } else if (!uiState.hasLoadedOnce && uiState.loadError != null) {
+                // Error banner above already presents the Retry action.
             } else if (filteredHistory.isEmpty()) {
                 item {
                     ReportEmptyCard(
@@ -310,7 +341,15 @@ fun ReportScreen(
                 }
             } else {
                 items(filteredHistory, key = { it.reportId }) { record ->
-                    ReportHistoryCard(record = record)
+                    ReportHistoryCard(
+                        record = record,
+                        isReexporting = uiState.reexportingReportId == record.reportId,
+                        reexportEnabled = !uiState.isGenerating,
+                        onReexport = {
+                            openError = null
+                            viewModel.reexportFromHistory(context, record)
+                        }
+                    )
                 }
             }
         }
@@ -442,7 +481,7 @@ private fun GenerateReportCard(
                                 .padding(4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            val today = LocalDate.now()
+                            val today = LocalDate.now(MalaysiaZone)
                             val is7Days = !useAllTime && startDate == today.minusDays(7) && endDate == today
                             val is30Days = !useAllTime && startDate == today.minusDays(30) && endDate == today
 
@@ -481,7 +520,7 @@ private fun GenerateReportCard(
                                 enabled = !isGenerating,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    val init = startDate ?: LocalDate.now().minusDays(7)
+                                    val init = startDate ?: LocalDate.now(MalaysiaZone).minusDays(7)
                                     DatePickerDialog(
                                         context,
                                         { _, y, m, d -> onPickStartDate(LocalDate.of(y, m + 1, d)) },
@@ -497,7 +536,7 @@ private fun GenerateReportCard(
                                 enabled = !isGenerating,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    val init = endDate ?: LocalDate.now()
+                                    val init = endDate ?: LocalDate.now(MalaysiaZone)
                                     DatePickerDialog(
                                         context,
                                         { _, y, m, d -> onPickEndDate(LocalDate.of(y, m + 1, d)) },
@@ -711,6 +750,39 @@ private fun ExportSuccessCard(
                 }
             }
 
+            if (!exported.truncationNotice.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SegmentShape,
+                    color = Color(0xFFFEF3C7)
+                ) {
+                    Text(
+                        text = exported.truncationNotice,
+                        color = Color(0xFF92400E),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (!exported.historySaveWarning.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = SegmentShape,
+                    color = Color(0xFFFFF1F2),
+                    border = BorderStroke(1.dp, RedAccent.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        text = exported.historySaveWarning,
+                        color = RedDark,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -749,7 +821,12 @@ private fun ExportSuccessCard(
 }
 
 @Composable
-private fun ReportHistoryCard(record: ReportRecord) {
+private fun ReportHistoryCard(
+    record: ReportRecord,
+    isReexporting: Boolean,
+    reexportEnabled: Boolean,
+    onReexport: () -> Unit
+) {
     val type = ReportType.fromDb(record.reportType)
     val format = ReportFormat.fromDb(record.fileFormat)
 
@@ -834,12 +911,56 @@ private fun ReportHistoryCard(record: ReportRecord) {
                 overflow = TextOverflow.Ellipsis
             )
 
-            Text(
-                text = rangeText,
-                style = TabularDigitsStyle,
-                color = Slate,
-                fontSize = 12.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = rangeText,
+                        style = TabularDigitsStyle,
+                        color = Slate,
+                        fontSize = 12.sp
+                    )
+                    record.generatedByName?.takeIf { it.isNotBlank() }?.let { author ->
+                        Text(
+                            text = "Generated by $author",
+                            color = Slate,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onReexport,
+                    enabled = reexportEnabled,
+                    shape = SegmentShape,
+                    border = BorderStroke(1.dp, CardBorder),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 44.dp)
+                ) {
+                    if (isReexporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Navy
+                        )
+                    } else {
+                        Text(
+                            text = "Re-export",
+                            color = Navy,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -928,22 +1049,26 @@ private fun HistoryFilterChip(
         onClick = onClick,
         shape = SegmentShape,
         color = if (selected) Navy else Color.White,
-        border = if (selected) null else BorderStroke(1.dp, CardBorder)
+        border = if (selected) null else BorderStroke(1.dp, CardBorder),
+        modifier = Modifier.heightIn(min = 40.dp)
     ) {
-        Text(
-            text = label,
-            color = if (selected) Color.White else Slate,
-            fontSize = 12.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = if (selected) Color.White else Slate,
+                fontSize = 12.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
     }
 }
 
 @Composable
 private fun ReportErrorBanner(
     message: String,
-    onRetry: (() -> Unit)?
+    onRetry: (() -> Unit)?,
+    onDismiss: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -977,6 +1102,18 @@ private fun ReportErrorBanner(
                 ) {
                     Text(
                         text = "Retry",
+                        color = RedDark,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            } else if (onDismiss != null) {
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "Dismiss",
                         color = RedDark,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
@@ -1038,8 +1175,8 @@ private fun reportFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.col
 private fun formatGeneratedAt(raw: String): String =
     runCatching {
         OffsetDateTime.parse(raw)
-            .atZoneSameInstant(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("dd MMM, HH:mm", Locale.ENGLISH))
+            .atZoneSameInstant(MalaysiaZone)
+            .format(GeneratedAtFormat) + " MYT"
     }.getOrElse { raw }
 
 private fun openExportedFile(context: Context, exported: ExportedReportFile): Boolean {
@@ -1055,9 +1192,9 @@ private fun openExportedFile(context: Context, exported: ExportedReportFile): Bo
     }.getOrDefault(false)
 }
 
-private fun shareExportedFile(context: Context, exported: ExportedReportFile) {
-    val uri = exported.uri ?: return
-    runCatching {
+private fun shareExportedFile(context: Context, exported: ExportedReportFile): Boolean {
+    val uri = exported.uri ?: return false
+    return runCatching {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = exported.format.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -1069,5 +1206,6 @@ private fun shareExportedFile(context: Context, exported: ExportedReportFile) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
         )
-    }
+        true
+    }.getOrDefault(false)
 }

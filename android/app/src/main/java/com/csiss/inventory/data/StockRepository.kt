@@ -18,10 +18,6 @@ import java.time.ZoneId
 
 private val StockMalaysiaZone: ZoneId = ZoneId.of("Asia/Kuala_Lumpur")
 
-// =====================================
-// 1. MASTER & BATCH MODELS
-// =====================================
-
 @Serializable
 data class ProductItem(
     @SerialName("product_id")
@@ -127,10 +123,6 @@ data class StockTransaction(
     val batchInfo: TransactionBatchInfo? = null
 )
 
-// =====================================
-// 2. UI SNAPSHOT MODEL
-// =====================================
-
 data class EnrichedBatch(
     val batch: InventoryBatch,
     val product: ProductItem?,
@@ -161,10 +153,6 @@ data class StockSnapshot(
     val suppliers: List<SupplierItem>
 )
 
-// =====================================
-// 3. STOCK REPOSITORY
-// =====================================
-
 class StockRepository {
 
     private val client
@@ -179,7 +167,6 @@ class StockRepository {
                             "product_id,product_code,product_name,category,unit,min_stock_level,is_active"
                         )
                     ) {
-                        filter { eq("is_active", true) }
                         order("product_name", Order.ASCENDING)
                     }
                     .decodeList<ProductItem>()
@@ -189,10 +176,9 @@ class StockRepository {
                 client.from("storage_areas")
                     .select(
                         columns = Columns.raw(
-                            "storage_id,storage_name,min_temperature,max_temperature"
+                            "storage_id,storage_name,min_temperature,max_temperature,is_active"
                         )
                     ) {
-                        filter { eq("is_active", true) }
                         order("storage_id", Order.ASCENDING)
                     }
                     .decodeList<StorageArea>()
@@ -205,7 +191,6 @@ class StockRepository {
                             "supplier_id,supplier_name,is_active"
                         )
                     ) {
-                        filter { eq("is_active", true) }
                         order("supplier_name", Order.ASCENDING)
                     }
                     .decodeList<SupplierItem>()
@@ -240,15 +225,15 @@ class StockRepository {
                     .decodeList<StockTransaction>()
             }
 
-            val products = productsDeferred.await()
-            val storages = storagesDeferred.await()
-            val suppliers = suppliersDeferred.await()
+            val allProducts = productsDeferred.await()
+            val allStorages = storagesDeferred.await()
+            val allSuppliers = suppliersDeferred.await()
             val rawBatches = batchesDeferred.await()
             val transactions = transactionsDeferred.await()
 
-            val productMap = products.associateBy { it.productId }
-            val storageMap = storages.associateBy { it.storageId }
-            val supplierMap = suppliers.associateBy { it.supplierId }
+            val productMap = allProducts.associateBy { it.productId }
+            val storageMap = allStorages.associateBy { it.storageId }
+            val supplierMap = allSuppliers.associateBy { it.supplierId }
             val totalQtyByProduct = rawBatches
                 .groupBy { it.productId }
                 .mapValues { (_, list) -> list.sumOf { it.quantityRemaining } }
@@ -272,15 +257,15 @@ class StockRepository {
             StockSnapshot(
                 batches = enriched,
                 transactions = transactions,
-                products = products,
-                storageAreas = storages,
-                suppliers = suppliers
+                products = allProducts.filter { it.isActive },
+                storageAreas = allStorages.filter { it.isActive },
+                suppliers = allSuppliers.filter { it.isActive }
             )
         }
     }
 
     /**
-     * STOCK IN: Atomically creates an inventory_batches row and logs an 'IN' PURCHASE_RECEIPT
+     * Atomically creates an inventory_batches row and logs an 'IN' PURCHASE_RECEIPT
      * transaction via the Postgres RPC `stock_receive_batch`.
      */
     suspend fun receiveStockBatch(
@@ -300,6 +285,11 @@ class StockRepository {
         val parsedDate = runCatching { LocalDate.parse(expiryDate.trim()) }
             .getOrElse { throw IllegalArgumentException("Expiry date must be YYYY-MM-DD.") }
 
+        val ref = referenceCode?.trim()?.ifBlank { null }
+        require(ref == null || ref.length <= 50) { "Reference code must be 50 characters or fewer." }
+        val note = notes?.trim()?.ifBlank { null }
+        require(note == null || note.length <= 255) { "Notes must be 255 characters or fewer." }
+
         client.postgrest.rpc(
             function = "stock_receive_batch",
             parameters = buildJsonObject {
@@ -309,17 +299,15 @@ class StockRepository {
                 put("p_batch_code", JsonPrimitive(trimmedCode))
                 put("p_quantity", JsonPrimitive(quantity))
                 put("p_expiry_date", JsonPrimitive(parsedDate.toString()))
-                val ref = referenceCode?.trim()?.ifBlank { null }
                 if (ref != null) put("p_reference_code", JsonPrimitive(ref)) else put("p_reference_code", JsonNull)
-                val note = notes?.trim()?.ifBlank { null }
                 if (note != null) put("p_notes", JsonPrimitive(note)) else put("p_notes", JsonNull)
             }
         ).decodeAs<StockTransaction>()
     }
 
     /**
-     * STOCK OUT / DISPOSAL / ADJUSTMENT: Atomically locks the batch row (`FOR UPDATE`),
-     * updates quantity_remaining, and records the valid 'IN'/'OUT' audit transaction via RPC.
+     * Atomically locks the batch row (`FOR UPDATE`), updates quantity_remaining,
+     * and records the valid 'IN'/'OUT' audit transaction via RPC.
      */
     suspend fun recordStockMovement(
         batchId: Long,
@@ -340,6 +328,11 @@ class StockRepository {
             require(quantity <= currentRemaining) { "Insufficient stock. Remaining: $currentRemaining" }
         }
 
+        val ref = referenceCode?.trim()?.ifBlank { null }
+        require(ref == null || ref.length <= 50) { "Reference code must be 50 characters or fewer." }
+        val note = notes?.trim()?.ifBlank { null }
+        require(note == null || note.length <= 255) { "Notes must be 255 characters or fewer." }
+
         client.postgrest.rpc(
             function = "stock_record_movement",
             parameters = buildJsonObject {
@@ -347,9 +340,7 @@ class StockRepository {
                 put("p_mode", JsonPrimitive(mode))
                 put("p_reason", JsonPrimitive(reason))
                 put("p_quantity", JsonPrimitive(quantity))
-                val ref = referenceCode?.trim()?.ifBlank { null }
                 if (ref != null) put("p_reference_code", JsonPrimitive(ref)) else put("p_reference_code", JsonNull)
-                val note = notes?.trim()?.ifBlank { null }
                 if (note != null) put("p_notes", JsonPrimitive(note)) else put("p_notes", JsonNull)
             }
         ).decodeAs<StockTransaction>()

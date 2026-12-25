@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.StockRepository
 import com.csiss.inventory.data.StockSnapshot
+import com.csiss.inventory.data.friendlySupabaseError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,11 @@ class StockViewModel(
     private var refreshJob: Job? = null
 
     init {
+        refresh()
+    }
+
+    fun refreshOnScreenOpen() {
+        if (_uiState.value.isSubmitting || refreshJob?.isActive == true) return
         refresh()
     }
 
@@ -173,20 +179,6 @@ class StockViewModel(
         _uiState.update { it.copy(event = null) }
     }
 
-    private fun friendlyError(e: Exception, fallback: String): String {
-        val raw = e.message.orEmpty()
-            .substringBefore("URL:")
-            .substringBefore("Headers:")
-            .trim()
-        return if (
-            raw.isNotEmpty() &&
-            raw.length <= 180 &&
-            !raw.contains("http", ignoreCase = true) &&
-            !raw.contains("Exception")
-        ) {
-            raw
-        } else {
-            fallback
-        }
-    }
+    private fun friendlyError(e: Exception, fallback: String): String =
+        friendlySupabaseError(e, fallback)
 }

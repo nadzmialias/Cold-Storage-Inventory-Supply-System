@@ -1,8 +1,11 @@
 package com.csiss.inventory
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,21 +31,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.ui.claims.ClaimScreen
+import com.csiss.inventory.ui.claims.clearClaimEvidenceImageCache
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.csiss.inventory.data.AlertRepository
 import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
-import com.csiss.inventory.data.SystemAlertRow
 import com.csiss.inventory.ui.auth.CsissAuthGate
+import com.csiss.inventory.ui.components.CsissBrandBadge
 import com.csiss.inventory.ui.components.SupplierClaimIcon
 import com.csiss.inventory.ui.components.FluentuiSystemIconsAlert
 import com.csiss.inventory.ui.components.FluentuiSystemIconsBox
@@ -55,6 +58,7 @@ import com.csiss.inventory.ui.components.MaterialIconsInventory
 import com.csiss.inventory.ui.components.VscodeCodiconsGraphLine
 import com.csiss.inventory.ui.inventory.InventoryScreen
 import com.csiss.inventory.ui.notification.AlertNotificationHelper
+import com.csiss.inventory.ui.notification.AlertViewModel
 import com.csiss.inventory.ui.notification.NotificationScreen
 import com.csiss.inventory.ui.profile.ProfileScreen
 import com.csiss.inventory.ui.reorder.ReorderScreen
@@ -84,8 +88,14 @@ sealed class Screen(val route: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingRouteFromIntent by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            pendingRouteFromIntent = intent?.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+            intent?.removeExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        }
         enableEdgeToEdge()
         WindowCompat.getInsetsController(
             window,
@@ -97,11 +107,21 @@ class MainActivity : ComponentActivity() {
                 darkTheme = false,
                 dynamicColor = false
             ) {
+                val context = LocalContext.current
+                val alertViewModel: AlertViewModel = viewModel()
                 var lastRoute by rememberSaveable { mutableStateOf(Screen.Stock.route) }
 
-                CsissAuthGate { currentUser, userEmail, onLogout ->
-                    val context = LocalContext.current
-                    val alertRepository = remember { AlertRepository() }
+                val clearShellSession: () -> Unit = {
+                    lastRoute = Screen.Stock.route
+                    alertViewModel.clearSession()
+                    AlertNotificationHelper.reset(context)
+                    clearClaimEvidenceImageCache()
+                }
+
+                CsissAuthGate(
+                    onSessionCleared = clearShellSession
+                ) { currentUser, userEmail, onLogout ->
+                    val alertUiState by alertViewModel.uiState.collectAsState()
                     val claimRepository = remember { ClaimRepository(SupabaseClientProvider.client) }
 
                     val isSupplier = currentUser.role == "SUPPLIER"
@@ -169,15 +189,13 @@ class MainActivity : ComponentActivity() {
                     }
 
                     val handleLogout: () -> Unit = {
-                        lastRoute = Screen.Stock.route
+                        clearShellSession()
                         onLogout()
                     }
 
                     var alertsFilter by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
-                    var openAlerts by remember(currentUser.userId) {
-                        mutableStateOf<List<SystemAlertRow>>(emptyList())
-                    }
-                    var openAlertCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
+                    val openAlerts = alertUiState.activeAlerts
+                    val openAlertCount = alertUiState.openCount
                     var pendingClaimCount by rememberSaveable(currentUser.userId) { mutableIntStateOf(0) }
                     var showStartupAlertPopup by rememberSaveable(currentUser.userId) { mutableStateOf(false) }
                     var hasShownPopupForSession by rememberSaveable(currentUser.userId) {
@@ -192,49 +210,68 @@ class MainActivity : ComponentActivity() {
                     // Request Android 13+ notification permission for system pop-up banners
                     val permissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestPermission()
-                    ) { _ -> }
+                    ) { granted ->
+                        if (granted && !isSupplier) {
+                            val activeNow = alertViewModel.uiState.value.activeAlerts
+                            if (activeNow.isNotEmpty()) {
+                                AlertNotificationHelper.showSystemPopupIfNeeded(context, activeNow)
+                            }
+                        }
+                    }
 
                     LaunchedEffect(currentUser.userId, isSupplier) {
-                        if (!isSupplier && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (
+                            !isSupplier &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
 
-                    // Run startup sync once per signed-in session (not on every tab tap).
-                    // Live badge updates continue via NotificationScreen & ClaimScreen callbacks.
+                    // Handle deep-link navigation when tapping a CSISS system notification.
+                    LaunchedEffect(pendingRouteFromIntent, allowedRoutes) {
+                        val target = pendingRouteFromIntent ?: return@LaunchedEffect
+                        pendingRouteFromIntent = null
+                        if (target == AlertNotificationHelper.ROUTE_ALERTS && Screen.Alerts.route in allowedRoutes) {
+                            alertsFilter = 0
+                            navigateTopLevel(Screen.Alerts.route)
+                        }
+                    }
+
+                    // Run startup sync once per signed-in session (shared with NotificationScreen via AlertViewModel).
                     LaunchedEffect(currentUser.userId, currentUser.role) {
+                        alertViewModel.bindSession(currentUser.userId, isSupplier)
                         if (isSupplier) {
-                            openAlerts = emptyList()
-                            openAlertCount = 0
                             showStartupAlertPopup = false
+                            AlertNotificationHelper.reset(context)
                             withContext(Dispatchers.IO) {
-                                runCatching {
-                                    claimRepository.claims().count { it.status == "PENDING" }
-                                }.onSuccess { count ->
+                                try {
+                                    val count = claimRepository.claims().count { it.status == "PENDING" }
                                     withContext(Dispatchers.Main) {
                                         pendingClaimCount = count
                                     }
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    // Keep previous badge count if transient network load fails.
                                 }
                             }
-                            return@LaunchedEffect
+                        } else {
+                            pendingClaimCount = 0
                         }
-                        pendingClaimCount = 0
-                        withContext(Dispatchers.IO) {
-                            runCatching {
-                                val allAlerts = alertRepository.loadAndSyncAlerts()
-                                val activeList = allAlerts.filter { !it.isResolved }
-                                withContext(Dispatchers.Main) {
-                                    openAlerts = activeList
-                                    openAlertCount = activeList.size
+                    }
 
-                                    if (activeList.isNotEmpty()) {
-                                        AlertNotificationHelper.showSystemPopupIfNeeded(context, activeList)
-                                        if (!hasShownPopupForSession) {
-                                            showStartupAlertPopup = true
-                                            hasShownPopupForSession = true
-                                        }
-                                    }
-                                }
+                    // Sync system notification shade & once-per-session startup popup whenever loaded alerts update.
+                    LaunchedEffect(alertUiState.isInitialLoadComplete, openAlerts, isSupplier) {
+                        if (!isSupplier && alertUiState.isInitialLoadComplete) {
+                            AlertNotificationHelper.showSystemPopupIfNeeded(context, openAlerts)
+                            if (openAlerts.isNotEmpty() && !hasShownPopupForSession) {
+                                showStartupAlertPopup = true
+                                hasShownPopupForSession = true
                             }
                         }
                     }
@@ -333,13 +370,22 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
 
-                                        Text(
-                                            text = "CSISS",
+                                        Row(
                                             modifier = Modifier.padding(vertical = 10.dp),
-                                            color = Color(0xFF132945),
-                                            fontSize = 20.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CsissBrandBadge(
+                                                size = 28.dp,
+                                                cornerRadius = 7.dp
+                                            )
+                                            Text(
+                                                text = "CSISS",
+                                                color = Color(0xFF132945),
+                                                fontSize = 20.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             },
@@ -367,10 +413,10 @@ class MainActivity : ComponentActivity() {
                                                     badge = {
                                                         if (pendingClaimCount > 0) {
                                                             Badge(
-                                                                containerColor = Color(0xFFE45465),
+                                                                containerColor = Color(0xFFC81E32),
                                                                 contentColor = Color.White
                                                             ) {
-                                                                Text("$pendingClaimCount")
+                                                                Text(if (pendingClaimCount > 99) "99+" else "$pendingClaimCount")
                                                             }
                                                         }
                                                     }
@@ -439,10 +485,10 @@ class MainActivity : ComponentActivity() {
                                                     badge = {
                                                         if (openAlertCount > 0) {
                                                             Badge(
-                                                                containerColor = Color(0xFFE45465),
+                                                                containerColor = Color(0xFFC81E32),
                                                                 contentColor = Color.White
                                                             ) {
-                                                                Text("$openAlertCount")
+                                                                Text(if (openAlertCount > 99) "99+" else "$openAlertCount")
                                                             }
                                                         }
                                                     }
@@ -500,9 +546,7 @@ class MainActivity : ComponentActivity() {
                                         NotificationScreen(
                                             initialFilter = alertsFilter,
                                             userRole = currentUser.role,
-                                            onOpenCountChanged = { newCount ->
-                                                openAlertCount = newCount
-                                            }
+                                            alertViewModel = alertViewModel
                                         )
                                     }
                                 }
@@ -565,14 +609,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // Urgent Pop-Up Alert Dialog for Staff & Admin
                     if (showStartupAlertPopup && openAlerts.isNotEmpty()) {
                         AlertDialog(
                             onDismissRequest = { showStartupAlertPopup = false },
                             title = {
                                 Text(
-                                    text = "⚠️ Attention Required (${openAlerts.size} Active Alerts)",
-                                    color = Color(0xFFE45465),
+                                    text = "Attention Required (${openAlerts.size} Active Alerts)",
+                                    color = Color(0xFFC81E32),
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp
                                 )
@@ -593,7 +636,7 @@ class MainActivity : ComponentActivity() {
                                             Column(modifier = Modifier.padding(10.dp)) {
                                                 Text(
                                                     text = alert.title,
-                                                    color = Color(0xFFE45465),
+                                                    color = Color(0xFFC81E32),
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 13.sp
                                                 )
@@ -609,7 +652,7 @@ class MainActivity : ComponentActivity() {
                                         Text(
                                             text = "+ ${openAlerts.size - 3} more active alerts...",
                                             fontSize = 12.sp,
-                                            color = Color(0xFF718198)
+                                            color = Color(0xFF506583)
                                         )
                                     }
                                 }
@@ -646,10 +689,10 @@ class MainActivity : ComponentActivity() {
                                 showDrawerLogoutDialog = false
                             },
                             title = {
-                                Text("Log out?")
+                                Text("Log out of CSISS?")
                             },
                             text = {
-                                Text("Do you want to end your CSISS session?")
+                                Text("You will return to the login screen.")
                             },
                             confirmButton = {
                                 TextButton(
@@ -660,7 +703,7 @@ class MainActivity : ComponentActivity() {
                                 ) {
                                     Text(
                                         text = "Log out",
-                                        color = Color(0xFFE45465)
+                                        color = Color(0xFFC81E32)
                                     )
                                 }
                             },
@@ -678,6 +721,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val route = intent.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        intent.removeExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
+        setIntent(intent)
+        pendingRouteFromIntent = route
     }
 }
 
@@ -748,22 +799,31 @@ private fun CompactManagementDrawer(
                 .fillMaxSize()
                 .padding(horizontal = 16.dp, vertical = 16.dp)
         ) {
-            Column(
+            Row(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "CSISS",
-                    color = navy,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold
+                CsissBrandBadge(
+                    size = 40.dp,
+                    cornerRadius = 11.dp
                 )
-                Text(
-                    text = if (isSupplier) "Supplier portal" else "Cold storage",
-                    color = slate,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Normal
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "CSISS",
+                        color = navy,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (isSupplier) "Supplier portal" else "Cold storage",
+                        color = slate,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
@@ -911,7 +971,7 @@ private fun CompactManagementDrawer(
                 onClick = onLogoutClick,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = dangerText,
