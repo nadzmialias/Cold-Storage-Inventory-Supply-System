@@ -2,6 +2,7 @@ package com.csiss.inventory.ui.inventory
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -10,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -64,13 +66,17 @@ internal fun ProductForm(
             optionsLoading = false
         }
     }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var adding by rememberSaveable { mutableStateOf<String?>(null) }
     var optionName by rememberSaveable { mutableStateOf("") }
     var optionError by remember { mutableStateOf("") }
     var optionSaving by remember { mutableStateOf(false) }
     val optionsReady = !optionsLoading && !optionsError
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) {
+        if (it != null) photo = it
+    }
+    val legacyPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) {
         if (it != null) photo = it
     }
 
@@ -183,7 +189,15 @@ internal fun ProductForm(
                 }
 
                 OutlinedButton(
-                    onClick = { photoPicker.launch("image/*") },
+                    onClick = {
+                        if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        } else {
+                            legacyPhotoPicker.launch("image/*")
+                        }
+                    },
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = Shape,
