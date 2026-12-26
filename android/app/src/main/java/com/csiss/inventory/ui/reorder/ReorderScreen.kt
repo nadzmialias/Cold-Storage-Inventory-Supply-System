@@ -49,7 +49,6 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 private val Navy = Color(0xFF132945)
 private val Ink = Color(0xFF182B48)
@@ -119,6 +118,17 @@ fun ReorderScreen(
     val supplierView = isSupplierRole || uiState.isSupplier
     val selected = remember(uiState.rows, selectedId) {
         selectedId?.let { id -> uiState.rows.firstOrNull { it.id == id } }
+    }
+    val matchingReceipts = remember(data?.receipts, selected) {
+        if (selected?.status == "DELIVERED" && selected.receiptId == null) {
+            data?.receipts.orEmpty().filter { receipt ->
+                receipt.productId == selected.productId &&
+                    receipt.supplierId == selected.supplierId &&
+                    receipt.quantity == selected.quantity
+            }
+        } else {
+            emptyList()
+        }
     }
     val initialProduct = remember(data?.products, initialProductId) {
         initialProductId?.let { id -> data?.products?.firstOrNull { it.id == id } }
@@ -480,7 +490,7 @@ fun ReorderScreen(
                                 supplierView -> supplierReorderActions(selected.status)
                                 data.role == "ADMIN" && selected.status == "PENDING_APPROVAL" ->
                                     listOf("APPROVED" to "Approve and send", "ADMIN_REJECTED" to "Reject request")
-                                selected.status == "DELIVERED" ->
+                                matchingReceipts.isNotEmpty() ->
                                     listOf("RECEIVED" to "Link Stock In receipt")
                                 else -> emptyList()
                             }
@@ -799,13 +809,6 @@ fun ReorderScreen(
     val activeAction = action
     if (activeAction != null && selected != null && data != null) {
         val productUnit = data.products.firstOrNull { it.id == selected.productId }?.unit.orEmpty()
-        val matchingReceipts = remember(data.receipts, selected) {
-            data.receipts.filter { r ->
-                r.productId == selected.productId &&
-                    r.supplierId == selected.supplierId &&
-                    abs(r.quantity - selected.quantity) < 0.0001
-            }
-        }
         ReorderActionDialog(
             action = activeAction,
             reorder = selected,
@@ -1192,13 +1195,8 @@ private fun ReorderActionDialog(
     onConfirm: (note: String, receiptId: Long?) -> Unit
 ) {
     val stateKey = "${action}_${reorder.id}"
-    var input by rememberSaveable(stateKey) {
-        mutableStateOf(
-            if (action == "RECEIVED") matchingReceipts.firstOrNull()?.movementId?.toString().orEmpty()
-            else ""
-        )
-    }
-    var receiptNote by rememberSaveable("${stateKey}_note") { mutableStateOf("") }
+    var note by rememberSaveable(stateKey) { mutableStateOf("") }
+    var selectedReceiptId by rememberSaveable(stateKey) { mutableStateOf<Long?>(null) }
     var receiptPickerExpanded by remember { mutableStateOf(false) }
 
     val requiresReason = action in setOf("CANCELLED", "REJECTED", "ADMIN_REJECTED")
@@ -1215,7 +1213,6 @@ private fun ReorderActionDialog(
     val label = when (action) {
         "CANCELLED" -> "Cancellation reason *"
         "REJECTED", "ADMIN_REJECTED" -> "Rejection reason *"
-        "RECEIVED" -> "Stock In movement ID *"
         else -> "Notes (optional)"
     }
     val title = when (action) {
@@ -1226,10 +1223,10 @@ private fun ReorderActionDialog(
         "APPROVED" -> "Approve and send to supplier?"
         else -> "Mark as ${statusLabel(action).lowercase()}?"
     }
-    val parsedReceiptId = input.trim().toLongOrNull()
+    val selectedReceipt = matchingReceipts.firstOrNull { it.movementId == selectedReceiptId }
     val valid = when {
-        requiresReason -> input.isNotBlank()
-        action == "RECEIVED" -> (parsedReceiptId ?: 0L) > 0L
+        requiresReason -> note.isNotBlank()
+        action == "RECEIVED" -> selectedReceipt != null
         else -> true
     }
 
@@ -1267,7 +1264,6 @@ private fun ReorderActionDialog(
                     )
 
                     if (matchingReceipts.isNotEmpty()) {
-                        val selectedReceipt = matchingReceipts.firstOrNull { it.movementId == parsedReceiptId }
                         ExposedDropdownMenuBox(
                             expanded = receiptPickerExpanded,
                             onExpandedChange = { if (!isSubmitting) receiptPickerExpanded = it }
@@ -1300,7 +1296,7 @@ private fun ReorderActionDialog(
                                             )
                                         },
                                         onClick = {
-                                            input = r.movementId.toString()
+                                            selectedReceiptId = r.movementId
                                             receiptPickerExpanded = false
                                             if (error != null) onClearError()
                                         }
@@ -1316,16 +1312,23 @@ private fun ReorderActionDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "No matching unlinked Stock In Purchase Receipt found yet for this product, supplier, and exact quantity. Record the delivery in Stock Management first, or enter a valid Movement ID below.",
+                                text = "No unlinked Stock In receipt matches this product, supplier and quantity. If this delivery hasn’t been recorded, go to Stock Management, open Stock In and select this reorder.",
                                 color = AmberText,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
                     }
-                }
-
-                if (supplierNoteExample != null && !noteExpanded) {
+                    ReorderField(
+                        value = note,
+                        onChange = {
+                            note = it
+                            if (error != null) onClearError()
+                        },
+                        label = "Receiving notes (optional)",
+                        enabled = !isSubmitting
+                    )
+                } else if (supplierNoteExample != null && !noteExpanded) {
                     TextButton(
                         enabled = !isSubmitting,
                         onClick = { noteExpanded = true }
@@ -1334,29 +1337,16 @@ private fun ReorderActionDialog(
                     }
                 } else {
                     ReorderField(
-                        value = input,
+                        value = note,
                         onChange = {
-                            input = it
+                            note = it
                             if (error != null) onClearError()
                         },
                         label = label,
                         enabled = !isSubmitting,
-                        keyboardType = if (action == "RECEIVED") KeyboardType.Number else KeyboardType.Text,
-                        singleLine = action == "RECEIVED",
-                        minLines = if (action == "RECEIVED") 1 else 2,
+                        singleLine = false,
+                        minLines = 2,
                         example = supplierNoteExample
-                    )
-                }
-
-                if (action == "RECEIVED") {
-                    ReorderField(
-                        value = receiptNote,
-                        onChange = {
-                            receiptNote = it
-                            if (error != null) onClearError()
-                        },
-                        label = "Receiving notes (optional)",
-                        enabled = !isSubmitting
                     )
                 }
             }
@@ -1370,9 +1360,10 @@ private fun ReorderActionDialog(
                 ),
                 onClick = {
                     if (action == "RECEIVED") {
-                        onConfirm(receiptNote.trim(), parsedReceiptId)
+                        val receipt = selectedReceipt ?: return@Button
+                        onConfirm(note.trim(), receipt.movementId)
                     } else {
-                        onConfirm(input.trim(), null)
+                        onConfirm(note.trim(), null)
                     }
                 }
             ) {
