@@ -35,7 +35,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.Reorder
 import com.csiss.inventory.data.ReorderOption
 import com.csiss.inventory.data.ReorderOptions
-import com.csiss.inventory.data.ReorderReceipt
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
@@ -58,9 +57,6 @@ private val InputBorder = Color(0xFFD8E0EB)
 private val Danger = Color(0xFFC62828)
 private val DangerBg = Color(0xFFFFF1F2)
 private val DangerBorder = Color(0xFFFDA4AF)
-private val AmberBg = Color(0xFFFFFBEB)
-private val AmberText = Color(0xFFB45309)
-private val AmberBorder = Color(0xFFFCD34D)
 private val CardShape = RoundedCornerShape(20.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
 
@@ -118,17 +114,6 @@ fun ReorderScreen(
     val supplierView = isSupplierRole || uiState.isSupplier
     val selected = remember(uiState.rows, selectedId) {
         selectedId?.let { id -> uiState.rows.firstOrNull { it.id == id } }
-    }
-    val matchingReceipts = remember(data?.receipts, selected) {
-        if (selected?.status == "DELIVERED" && selected.receiptId == null) {
-            data?.receipts.orEmpty().filter { receipt ->
-                receipt.productId == selected.productId &&
-                    receipt.supplierId == selected.supplierId &&
-                    receipt.quantity == selected.quantity
-            }
-        } else {
-            emptyList()
-        }
     }
     val initialProduct = remember(data?.products, initialProductId) {
         initialProductId?.let { id -> data?.products?.firstOrNull { it.id == id } }
@@ -490,8 +475,6 @@ fun ReorderScreen(
                                 supplierView -> supplierReorderActions(selected.status)
                                 data.role == "ADMIN" && selected.status == "PENDING_APPROVAL" ->
                                     listOf("APPROVED" to "Approve and send", "ADMIN_REJECTED" to "Reject request")
-                                matchingReceipts.isNotEmpty() ->
-                                    listOf("RECEIVED" to "Link Stock In receipt")
                                 else -> emptyList()
                             }
 
@@ -521,6 +504,13 @@ fun ReorderScreen(
                                 }
                             }
 
+                            if (!supplierView && selected.status == "DELIVERED" && selected.receiptId == null) {
+                                Text(
+                                    "Receive this delivery in Stock Management → Stock In.",
+                                    color = Muted,
+                                    fontSize = 13.sp
+                                )
+                            }
                             Text("Status history", fontWeight = FontWeight.SemiBold, color = Ink)
                         }
                     }
@@ -806,14 +796,11 @@ fun ReorderScreen(
         )
     }
 
-    val activeAction = action
+    val activeAction = action?.takeUnless { it == "RECEIVED" }
     if (activeAction != null && selected != null && data != null) {
-        val productUnit = data.products.firstOrNull { it.id == selected.productId }?.unit.orEmpty()
         ReorderActionDialog(
             action = activeAction,
             reorder = selected,
-            matchingReceipts = matchingReceipts,
-            unit = productUnit,
             isSubmitting = uiState.isSubmitting,
             error = uiState.actionError,
             onClearError = { viewModel.clearActionError() },
@@ -823,12 +810,12 @@ fun ReorderScreen(
                     viewModel.clearActionError()
                 }
             },
-            onConfirm = { noteInput, receiptId ->
+            onConfirm = { noteInput ->
                 viewModel.transition(
                     id = selected.id,
                     status = activeAction,
                     note = noteInput,
-                    receiptId = receiptId
+                    receiptId = null
                 )
             }
         )
@@ -1181,23 +1168,18 @@ private fun ReorderPicker(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReorderActionDialog(
     action: String,
     reorder: Reorder,
-    matchingReceipts: List<ReorderReceipt>,
-    unit: String,
     isSubmitting: Boolean,
     error: String?,
     onClearError: () -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (note: String, receiptId: Long?) -> Unit
+    onConfirm: (note: String) -> Unit
 ) {
     val stateKey = "${action}_${reorder.id}"
     var note by rememberSaveable(stateKey) { mutableStateOf("") }
-    var selectedReceiptId by rememberSaveable(stateKey) { mutableStateOf<Long?>(null) }
-    var receiptPickerExpanded by remember { mutableStateOf(false) }
 
     val requiresReason = action in setOf("CANCELLED", "REJECTED", "ADMIN_REJECTED")
     val isDestructive = requiresReason
@@ -1219,16 +1201,10 @@ private fun ReorderActionDialog(
         "CANCELLED" -> "Cancel request?"
         "REJECTED" -> "Reject reorder request?"
         "ADMIN_REJECTED" -> "Reject Staff reorder?"
-        "RECEIVED" -> "Confirm received products"
         "APPROVED" -> "Approve and send to supplier?"
         else -> "Mark as ${statusLabel(action).lowercase()}?"
     }
-    val selectedReceipt = matchingReceipts.firstOrNull { it.movementId == selectedReceiptId }
-    val valid = when {
-        requiresReason -> note.isNotBlank()
-        action == "RECEIVED" -> selectedReceipt != null
-        else -> true
-    }
+    val valid = !requiresReason || note.isNotBlank()
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -1255,80 +1231,7 @@ private fun ReorderActionDialog(
                     }
                 }
 
-                if (action == "RECEIVED") {
-                    val qtyText = "${reorder.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit".trim()
-                    Text(
-                        text = "Link the Stock In Purchase Receipt recorded for this delivery (exact quantity: $qtyText).",
-                        color = Muted,
-                        fontSize = 13.sp
-                    )
-
-                    if (matchingReceipts.isNotEmpty()) {
-                        ExposedDropdownMenuBox(
-                            expanded = receiptPickerExpanded,
-                            onExpandedChange = { if (!isSubmitting) receiptPickerExpanded = it }
-                        ) {
-                            OutlinedTextField(
-                                value = selectedReceipt?.let { r ->
-                                    "#${r.movementId} · ${r.batchCode} (${r.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit)".trim()
-                                } ?: "Choose matching Stock In receipt",
-                                onValueChange = {},
-                                readOnly = true,
-                                enabled = !isSubmitting,
-                                label = { Text("Matching Stock In receipts") },
-                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(receiptPickerExpanded) },
-                                modifier = Modifier
-                                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                                    .fillMaxWidth()
-                            )
-                            ExposedDropdownMenu(
-                                expanded = receiptPickerExpanded,
-                                onDismissRequest = { receiptPickerExpanded = false }
-                            ) {
-                                matchingReceipts.forEach { r ->
-                                    val datePart = r.recordedAt.takeIf { it.isNotBlank() }
-                                        ?.let { " · ${requestTime(it)}" }
-                                        .orEmpty()
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                "Movement #${r.movementId} · ${r.batchCode} · ${r.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} $unit$datePart".trim()
-                                            )
-                                        },
-                                        onClick = {
-                                            selectedReceiptId = r.movementId
-                                            receiptPickerExpanded = false
-                                            if (error != null) onClearError()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            shape = FieldShape,
-                            color = AmberBg,
-                            border = BorderStroke(1.dp, AmberBorder),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "No unlinked Stock In receipt matches this product, supplier and quantity. If this delivery hasn’t been recorded, go to Stock Management, open Stock In and select this reorder.",
-                                color = AmberText,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
-                    }
-                    ReorderField(
-                        value = note,
-                        onChange = {
-                            note = it
-                            if (error != null) onClearError()
-                        },
-                        label = "Receiving notes (optional)",
-                        enabled = !isSubmitting
-                    )
-                } else if (supplierNoteExample != null && !noteExpanded) {
+                if (supplierNoteExample != null && !noteExpanded) {
                     TextButton(
                         enabled = !isSubmitting,
                         onClick = { noteExpanded = true }
@@ -1358,14 +1261,7 @@ private fun ReorderActionDialog(
                     containerColor = if (isDestructive) Danger else Navy,
                     contentColor = Color.White
                 ),
-                onClick = {
-                    if (action == "RECEIVED") {
-                        val receipt = selectedReceipt ?: return@Button
-                        onConfirm(note.trim(), receipt.movementId)
-                    } else {
-                        onConfirm(note.trim(), null)
-                    }
-                }
+                onClick = { onConfirm(note.trim()) }
             ) {
                 if (isSubmitting) {
                     CircularProgressIndicator(
