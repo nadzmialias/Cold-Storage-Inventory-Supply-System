@@ -154,7 +154,7 @@ data class StockSnapshot(
 )
 
 @Serializable
-internal data class StockInReorder(
+private data class StockInReorder(
     val id: Long,
     val reference: String,
     val quantity: Double,
@@ -164,34 +164,89 @@ internal data class StockInReorder(
     val displayReference: String get() = reference.trim().ifBlank { "RO-$id" }
 }
 
+internal enum class StockInSourceType(val label: String) {
+    REORDER("Delivered Reorder"),
+    CLAIM("Claim Replacement")
+}
+
+internal data class StockInSource(
+    val type: StockInSourceType,
+    val id: Long,
+    val reference: String,
+    val quantity: Double,
+    val product: ProductItem?,
+    val supplier: SupplierItem?
+) {
+    fun acceptsQuantity(received: Double): Boolean = when (type) {
+        StockInSourceType.REORDER -> received == quantity
+        StockInSourceType.CLAIM -> received >= quantity
+    }
+}
+
 class StockRepository {
 
     private val client
         get() = SupabaseClientProvider.client
 
-    internal suspend fun deliveredReorders(): List<StockInReorder> = withContext(Dispatchers.IO) {
-        client.from("reorders").select(
-            columns = Columns.raw(
-                "id,reference,quantity," +
-                    "product:products!csiss_reorders_product_id_fkey(product_id,product_code,product_name,category,unit,is_active)," +
-                    "supplier:suppliers!csiss_reorders_supplier_id_fkey(supplier_id,supplier_name,is_active)"
-            )
-        ) {
-            filter { eq("status", "DELIVERED") }
-            order("id", Order.DESCENDING)
-        }.decodeList()
+    internal suspend fun stockInSources(
+        type: StockInSourceType,
+        snapshot: StockSnapshot
+    ): List<StockInSource> = withContext(Dispatchers.IO) {
+        when (type) {
+            StockInSourceType.REORDER -> client.from("reorders").select(
+                columns = Columns.raw(
+                    "id,reference,quantity," +
+                        "product:products!csiss_reorders_product_id_fkey(product_id,product_code,product_name,category,unit,is_active)," +
+                        "supplier:suppliers!csiss_reorders_supplier_id_fkey(supplier_id,supplier_name,is_active)"
+                )
+            ) {
+                filter {
+                    eq("status", "DELIVERED")
+                    exact("receipt_id", null)
+                }
+                order("id", Order.DESCENDING)
+            }.decodeList<StockInReorder>().map { reorder ->
+                StockInSource(type, reorder.id, reorder.displayReference, reorder.quantity, reorder.product, reorder.supplier)
+            }
+
+            StockInSourceType.CLAIM -> {
+                val products = snapshot.products.associateBy { it.productId }
+                val suppliers = snapshot.suppliers.associateBy { it.supplierId }
+                client.from("supplier_claims").select {
+                    filter {
+                        eq("claim_type", "REPLACEMENT")
+                        eq("status", "DELIVERED")
+                        exact("receipt_id", null)
+                    }
+                    order("id", Order.DESCENDING)
+                }.decodeList<SupplierClaim>().map { claim ->
+                    StockInSource(
+                        type = type,
+                        id = claim.id,
+                        reference = claim.claimCode?.trim().orEmpty().ifBlank { "CLM-#${claim.id}" },
+                        quantity = claim.affectedQuantity,
+                        product = products[claim.productId],
+                        supplier = suppliers[claim.supplierId]
+                    )
+                }
+            }
+        }
     }
 
-    internal suspend fun receiveReorder(
-        reorderId: Long,
+    internal suspend fun receiveStockFromSource(
+        source: StockInSource,
         storageId: Long,
         batchCode: String,
         quantity: Double,
         expiryDate: String,
         notes: String?
     ): InventoryBatch = withContext(Dispatchers.IO) {
-        client.postgrest.rpc("reorder_receive_stock", buildJsonObject {
-            put("p_reorder_id", JsonPrimitive(reorderId))
+        val (function, idParameter) = when (source.type) {
+            StockInSourceType.REORDER -> "reorder_receive_stock" to "p_reorder_id"
+            StockInSourceType.CLAIM -> "claim_receive_stock" to "p_claim_id"
+        }
+        client.postgrest.rpc(function, buildJsonObject {
+            put(idParameter, JsonPrimitive(source.id))
             put("p_storage_id", JsonPrimitive(storageId))
             put("p_batch_code", JsonPrimitive(batchCode))
             put("p_quantity", JsonPrimitive(quantity))

@@ -3,7 +3,8 @@ package com.csiss.inventory.ui.stock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.EnrichedBatch
-import com.csiss.inventory.data.StockInReorder
+import com.csiss.inventory.data.StockInSource
+import com.csiss.inventory.data.StockInSourceType
 import com.csiss.inventory.data.StockRepository
 import com.csiss.inventory.data.StockSnapshot
 import com.csiss.inventory.data.friendlySupabaseError
@@ -18,7 +19,7 @@ import kotlinx.coroutines.launch
 sealed interface StockEvent {
     data class StockInSaved(val movementId: Long) : StockEvent
     data class MovementSaved(val label: String) : StockEvent
-    data class ReorderReceived(val label: EnrichedBatch) : StockEvent
+    data class StockInReceived(val label: EnrichedBatch) : StockEvent
 }
 
 data class StockUiState(
@@ -75,9 +76,11 @@ class StockViewModel(
         }
     }
 
-    internal suspend fun deliveredReorders(): List<StockInReorder> = repository.deliveredReorders()
+    internal suspend fun stockInSources(type: StockInSourceType, snapshot: StockSnapshot): List<StockInSource> =
+        repository.stockInSources(type, snapshot)
 
     internal fun receiveStockBatch(
+        source: StockInSource?,
         productId: Long,
         supplierId: Long?,
         storageId: Long,
@@ -85,48 +88,46 @@ class StockViewModel(
         quantity: Double,
         expiryDate: String,
         referenceCode: String?,
-        notes: String?,
-        reorder: StockInReorder? = null
+        notes: String?
     ) {
         if (_uiState.value.isSubmitting) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, submitError = null) }
             try {
-                if (reorder != null) {
-                    val batch = repository.receiveReorder(reorder.id, storageId, batchCode, quantity, expiryDate, notes)
+                if (source == null) {
+                    val createdTx = repository.receiveStockBatch(
+                        productId = productId,
+                        supplierId = supplierId,
+                        storageId = storageId,
+                        batchCode = batchCode,
+                        quantity = quantity,
+                        expiryDate = expiryDate,
+                        referenceCode = referenceCode,
+                        notes = notes
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            submitError = null,
+                            bannerMessage = "Stock In saved (Movement ID #${createdTx.movementId})",
+                            event = StockEvent.StockInSaved(createdTx.movementId)
+                        )
+                    }
+                } else {
+                    val batch = repository.receiveStockFromSource(source, storageId, batchCode, quantity, expiryDate, notes)
                     _uiState.update {
                         val label = EnrichedBatch(
                             batch = batch,
-                            product = reorder.product,
-                            supplier = reorder.supplier,
+                            product = source.product,
+                            supplier = source.supplier,
                             storage = it.snapshot?.storageAreas?.firstOrNull { zone -> zone.storageId == batch.storageId }
                         )
                         it.copy(
                             isSubmitting = false,
-                            bannerMessage = "Stock In saved for ${reorder.displayReference}.",
-                            event = StockEvent.ReorderReceived(label)
+                            bannerMessage = "Stock In saved for ${source.reference}.",
+                            event = StockEvent.StockInReceived(label)
                         )
                     }
-                    refresh()
-                    return@launch
-                }
-                val createdTx = repository.receiveStockBatch(
-                    productId = productId,
-                    supplierId = supplierId,
-                    storageId = storageId,
-                    batchCode = batchCode,
-                    quantity = quantity,
-                    expiryDate = expiryDate,
-                    referenceCode = referenceCode,
-                    notes = notes
-                )
-                _uiState.update {
-                    it.copy(
-                        isSubmitting = false,
-                        submitError = null,
-                        bannerMessage = "Stock In saved (Movement ID #${createdTx.movementId})",
-                        event = StockEvent.StockInSaved(createdTx.movementId)
-                    )
                 }
                 refresh()
             } catch (e: CancellationException) {

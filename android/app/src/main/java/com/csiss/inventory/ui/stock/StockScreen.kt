@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -69,10 +70,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.EnrichedBatch
 import com.csiss.inventory.data.ProductItem
-import com.csiss.inventory.data.StockInReorder
+import com.csiss.inventory.data.SupplierItem
+import com.csiss.inventory.data.StockInSource
+import com.csiss.inventory.data.StockInSourceType
 import com.csiss.inventory.data.StockTransaction
 import com.csiss.inventory.data.StorageArea
-import com.csiss.inventory.data.SupplierItem
 import com.csiss.inventory.ui.components.CsissErrorBanner
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
@@ -148,7 +150,7 @@ fun StockScreen(
                 stockOutBatchId = null
                 viewModel.consumeEvent()
             }
-            is StockEvent.ReorderReceived -> showStockInDialog = false
+            is StockEvent.StockInReceived -> showStockInDialog = false
             null -> Unit
         }
     }
@@ -463,9 +465,9 @@ fun StockScreen(
         }
     }
 
-    val receivedReorder = uiState.event as? StockEvent.ReorderReceived
-    if (receivedReorder != null) {
-        BatchQrPreviewDialog(item = receivedReorder.label, onDismiss = viewModel::consumeEvent)
+    val receivedStock = uiState.event as? StockEvent.StockInReceived
+    if (receivedStock != null) {
+        BatchQrPreviewDialog(item = receivedStock.label, onDismiss = viewModel::consumeEvent)
     } else if (qrPreviewTarget != null) {
         BatchQrPreviewDialog(
             item = qrPreviewTarget,
@@ -473,41 +475,20 @@ fun StockScreen(
         )
     }
 
-    if (showStockInDialog && snapshot != null && receivedReorder == null) {
-        val reorderOptions by produceState<Result<List<StockInReorder>>?>(null, viewModel) {
-            value = try {
-                Result.success(viewModel.deliveredReorders())
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
+    if (showStockInDialog && snapshot != null && receivedStock == null) {
         StockInDialog(
             products = snapshot.products,
             storages = snapshot.storageAreas,
             suppliers = snapshot.suppliers,
             busy = uiState.isSubmitting,
             submitError = uiState.submitError,
-            reorderOptions = reorderOptions,
-            onReorderChanged = viewModel::clearSubmitError,
+            loadSources = { type -> viewModel.stockInSources(type, snapshot) },
+            onSourceChanged = viewModel::clearSubmitError,
             onDismiss = {
                 viewModel.clearSubmitError()
                 showStockInDialog = false
             },
-            onSubmit = { reorder, productId, supplierId, storageId, batchCode, qty, expiry, ref, notes ->
-                viewModel.receiveStockBatch(
-                    productId = productId,
-                    supplierId = supplierId,
-                    storageId = storageId,
-                    batchCode = batchCode,
-                    quantity = qty,
-                    expiryDate = expiry,
-                    referenceCode = ref,
-                    notes = notes,
-                    reorder = reorder
-                )
-            }
+            onSubmit = viewModel::receiveStockBatch
         )
     }
 
@@ -847,19 +828,35 @@ private fun StockInDialog(
     suppliers: List<SupplierItem>,
     busy: Boolean,
     submitError: String?,
-    reorderOptions: Result<List<StockInReorder>>?,
-    onReorderChanged: () -> Unit,
+    loadSources: suspend (StockInSourceType) -> List<StockInSource>,
+    onSourceChanged: () -> Unit,
     onDismiss: () -> Unit,
-    onSubmit: (StockInReorder?, Long, Long?, Long, String, Double, String, String?, String?) -> Unit
+    onSubmit: (StockInSource?, Long, Long?, Long, String, Double, String, String?, String?) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedReorderId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val deliveredReorders = reorderOptions?.getOrNull().orEmpty()
-    val reorder = deliveredReorders.firstOrNull { it.id == selectedReorderId }
-    val usingReorder = selectedReorderId != null
+    var sourceType by rememberSaveable { mutableStateOf<StockInSourceType?>(null) }
+    val selectedType = sourceType
+    val isManual = selectedType == null
+    val sourceTypes = listOf(null to "Manual Stock In") + StockInSourceType.entries.map { it to it.label }
     var selectedProductId by rememberSaveable { mutableStateOf(products.firstOrNull()?.productId) }
-    var selectedStorageId by rememberSaveable { mutableStateOf(storages.firstOrNull()?.storageId) }
     var selectedSupplierId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var referenceCode by rememberSaveable { mutableStateOf("") }
+    var selectedSourceId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val sourceOptions by key(selectedType) {
+        produceState<Result<List<StockInSource>>?>(null) {
+            if (selectedType == null) return@produceState
+            value = try {
+                Result.success(loadSources(selectedType))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+    val sources = sourceOptions?.getOrNull().orEmpty()
+    val source = sources.firstOrNull { it.id == selectedSourceId }
+    var selectedStorageId by rememberSaveable { mutableStateOf(storages.firstOrNull()?.storageId) }
     var batchCode by rememberSaveable {
         mutableStateOf("BCH-${LocalDateTime.now(MalaysiaZone).format(BatchStampFormat)}")
     }
@@ -867,33 +864,39 @@ private fun StockInDialog(
     var expiryDate by rememberSaveable {
         mutableStateOf(LocalDate.now(MalaysiaZone).plusDays(30).toString())
     }
-    var referenceCode by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
     var localScanError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val selectedProduct = if (usingReorder) reorder?.product
-        else products.firstOrNull { it.productId == selectedProductId } ?: products.firstOrNull()
+    val selectedProduct = if (isManual) {
+        products.firstOrNull { it.productId == selectedProductId } ?: products.firstOrNull()
+    } else source?.product
+    val selectedSupplier = if (isManual) {
+        suppliers.firstOrNull { it.supplierId == selectedSupplierId }
+    } else source?.supplier
     val selectedStorage = storages.firstOrNull { it.storageId == selectedStorageId } ?: storages.firstOrNull()
-    val selectedSupplier = if (usingReorder) reorder?.supplier
-        else suppliers.firstOrNull { it.supplierId == selectedSupplierId }
-    val resolvedReference = reorder?.displayReference ?: referenceCode
     val blockingError = when {
-        !usingReorder -> null
-        reorder == null -> "The selected reorder is unavailable. Choose another reorder or clear the selection."
-        selectedSupplier == null -> "The supplier on this reorder is unavailable."
-        !selectedSupplier.isActive -> "Supplier ${selectedSupplier.supplierName} is inactive."
-        selectedProduct == null -> "The product on this reorder is unavailable."
-        !selectedProduct.isActive -> "Product ${selectedProduct.productName} is inactive."
+        selectedStorage == null -> "No active storage zones are available."
+        source == null -> null
+        selectedProduct?.isActive != true -> "The selected product is unavailable or inactive."
+        selectedSupplier?.isActive != true -> "The selected supplier is unavailable or inactive."
         else -> null
     }
 
     val parsedQty = quantity.trim().replace(',', '.').toDoubleOrNull()
-    val qtyValid = parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0
+    val qtyValid = parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0 &&
+        (isManual || source?.acceptsQuantity(parsedQty) == true)
     val trimmedBatchCode = batchCode.trim()
     val batchCodeValid = trimmedBatchCode.isNotEmpty() && trimmedBatchCode.length <= 50
-    val matchesOrder = reorder == null || parsedQty == reorder.quantity
-    val valid = blockingError == null && selectedProduct != null && selectedStorage != null && batchCodeValid && qtyValid &&
-        matchesOrder
+    val valid = (isManual || source != null) && selectedProduct != null && selectedStorage != null &&
+        blockingError == null && batchCodeValid && qtyValid
+    val quantityHint = source?.let {
+        val label = when (it.type) {
+            StockInSourceType.REORDER -> "Ordered quantity"
+            StockInSourceType.CLAIM -> "Minimum replacement quantity"
+        }
+        val required = it.quantity.toBigDecimal().stripTrailingZeros().toPlainString()
+        "$label: $required ${selectedProduct?.unit.orEmpty()}"
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -906,26 +909,43 @@ private fun StockInDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DropdownSelector(
-                    label = "Delivered Reorder (Optional)",
-                    items = deliveredReorders,
-                    selected = reorder,
-                    enabled = !busy && (deliveredReorders.isNotEmpty() || usingReorder),
-                    itemLabel = { "${it.displayReference} · ${it.product?.productName.orEmpty()}" },
-                    onSelect = {
-                        selectedReorderId = it.id
-                        onReorderChanged()
-                    },
-                    allowClear = true,
-                    clearLabel = "Manual Stock In",
-                    onClear = {
-                        selectedReorderId = null
-                        onReorderChanged()
+                    label = "Stock In Source",
+                    items = sourceTypes,
+                    selected = sourceTypes.first { it.first == selectedType },
+                    enabled = !busy,
+                    itemLabel = { it.second },
+                    onSelect = { (type, _) ->
+                        if (sourceType != type) {
+                            sourceType = type
+                            selectedSourceId = null
+                            quantity = ""
+                            onSourceChanged()
+                        }
                     }
                 )
-                when {
-                    reorderOptions == null -> Text("Loading delivered reorders…", fontSize = 12.sp, color = Muted)
-                    reorderOptions.isFailure -> Text("Couldn't load reorders. Reopen Stock In to retry.", fontSize = 12.sp, color = Muted)
-                    deliveredReorders.isEmpty() -> Text("No delivered reorders to receive.", fontSize = 12.sp, color = Muted)
+                if (selectedType != null) {
+                    DropdownSelector(
+                        label = selectedType.label,
+                        items = sources,
+                        selected = source,
+                        enabled = !busy && sources.isNotEmpty(),
+                        itemLabel = { "${it.reference} · ${it.product?.productName.orEmpty()}" },
+                        onSelect = {
+                            if (selectedSourceId != it.id) quantity = ""
+                            selectedSourceId = it.id
+                            onSourceChanged()
+                        }
+                    )
+                    val sourceMessage = when {
+                        sourceOptions == null -> "Loading ${selectedType.label.lowercase()} options…"
+                        sourceOptions?.isFailure == true -> "Couldn't load options. Reopen Stock In to retry."
+                        sources.isEmpty() -> when (selectedType) {
+                            StockInSourceType.REORDER -> "No delivered reorders to receive."
+                            StockInSourceType.CLAIM -> "No delivered claim replacements to receive."
+                        }
+                        else -> null
+                    }
+                    if (sourceMessage != null) Text(sourceMessage, fontSize = 12.sp, color = Muted)
                 }
                 val activeError = blockingError ?: submitError ?: localScanError
                 if (!activeError.isNullOrBlank()) {
@@ -942,32 +962,62 @@ private fun StockInDialog(
                         )
                     }
                 }
-                DropdownSelector(
-                    label = "Product",
-                    items = products,
-                    selected = selectedProduct,
-                    enabled = !busy && !usingReorder,
-                    itemLabel = { "${it.productName} (${it.unit})" },
-                    onSelect = { selectedProductId = it.productId }
-                )
+                if (isManual) {
+                    DropdownSelector(
+                        label = "Product",
+                        items = products,
+                        selected = selectedProduct,
+                        enabled = !busy && products.isNotEmpty(),
+                        itemLabel = { "${it.productName} (${it.unit})" },
+                        onSelect = { selectedProductId = it.productId }
+                    )
+                    DropdownSelector(
+                        label = "Supplier (Optional)",
+                        items = suppliers,
+                        selected = selectedSupplier,
+                        enabled = !busy && suppliers.isNotEmpty(),
+                        allowClear = true,
+                        clearLabel = "None (No Supplier)",
+                        onClear = { selectedSupplierId = null },
+                        itemLabel = { it.supplierName },
+                        onSelect = { selectedSupplierId = it.supplierId }
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = selectedProduct?.let { "${it.productName} (${it.unit})" }.orEmpty(),
+                        onValueChange = {},
+                        label = { Text("Product") },
+                        readOnly = true,
+                        singleLine = true,
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = selectedSupplier?.supplierName.orEmpty(),
+                        onValueChange = {},
+                        label = { Text("Supplier") },
+                        readOnly = true,
+                        singleLine = true,
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = source?.reference.orEmpty(),
+                        onValueChange = {},
+                        label = { Text(if (sourceType == StockInSourceType.CLAIM) "Claim Reference" else "Reorder Reference") },
+                        singleLine = true,
+                        readOnly = true,
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 DropdownSelector(
                     label = "Storage Zone",
                     items = storages,
                     selected = selectedStorage,
-                    enabled = !busy,
+                    enabled = !busy && storages.isNotEmpty(),
                     itemLabel = { it.storageName },
                     onSelect = { selectedStorageId = it.storageId }
-                )
-                DropdownSelector(
-                    label = if (usingReorder) "Supplier" else "Supplier (Optional)",
-                    items = suppliers,
-                    selected = selectedSupplier,
-                    enabled = !busy && !usingReorder,
-                    allowClear = true,
-                    clearLabel = "None (No Supplier)",
-                    onClear = { selectedSupplierId = null },
-                    itemLabel = { it.supplierName },
-                    onSelect = { selectedSupplierId = it.supplierId }
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1006,10 +1056,8 @@ private fun StockInDialog(
                     label = { Text("Quantity (${selectedProduct?.unit ?: "units"})") },
                     singleLine = true,
                     enabled = !busy,
-                    isError = quantity.isNotBlank() && (!qtyValid || !matchesOrder),
-                    supportingText = reorder?.let {
-                        { Text("Ordered quantity: ${it.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} ${selectedProduct?.unit.orEmpty()}") }
-                    },
+                    isError = quantity.isNotBlank() && !qtyValid,
+                    supportingText = quantityHint?.let { hint -> { Text(hint) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = FieldShape,
                     modifier = Modifier.fillMaxWidth()
@@ -1035,16 +1083,17 @@ private fun StockInDialog(
                     val label = runCatching { LocalDate.parse(expiryDate).format(DateLabelFormat) }.getOrDefault(expiryDate)
                     Text("Expiry Date: $label", color = Ink)
                 }
-                OutlinedTextField(
-                    value = resolvedReference,
-                    onValueChange = { if (it.length <= 50) referenceCode = it },
-                    label = { Text(if (usingReorder) "Reorder Reference" else "PO / Reorder Reference (Optional)") },
-                    singleLine = true,
-                    enabled = !busy,
-                    readOnly = usingReorder,
-                    shape = FieldShape,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                if (isManual) {
+                    OutlinedTextField(
+                        value = referenceCode,
+                        onValueChange = { if (it.length <= 50) referenceCode = it },
+                        label = { Text("PO / Reorder Reference (Optional)") },
+                        singleLine = true,
+                        enabled = !busy,
+                        shape = FieldShape,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { if (it.length <= 255) notes = it },
@@ -1060,18 +1109,19 @@ private fun StockInDialog(
             Button(
                 enabled = !busy && valid,
                 onClick = {
-                    val p = selectedProduct ?: return@Button
-                    val s = selectedStorage ?: return@Button
-                    val q = parsedQty ?: return@Button
+                    if (!isManual && source == null) return@Button
+                    val product = selectedProduct ?: return@Button
+                    val storage = selectedStorage ?: return@Button
+                    val amount = parsedQty ?: return@Button
                     onSubmit(
-                        reorder,
-                        p.productId,
+                        source,
+                        product.productId,
                         selectedSupplier?.supplierId,
-                        s.storageId,
-                        batchCode.trim(),
-                        q,
+                        storage.storageId,
+                        trimmedBatchCode,
+                        amount,
                         expiryDate,
-                        resolvedReference.trim().ifBlank { null },
+                        referenceCode.trim().ifBlank { null },
                         notes.trim().ifBlank { null }
                     )
                 }
