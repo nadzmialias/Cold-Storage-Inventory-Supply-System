@@ -153,10 +153,52 @@ data class StockSnapshot(
     val suppliers: List<SupplierItem>
 )
 
+@Serializable
+internal data class StockInReorder(
+    val id: Long,
+    val reference: String,
+    val quantity: Double,
+    val product: ProductItem?,
+    val supplier: SupplierItem?
+) {
+    val displayReference: String get() = reference.trim().ifBlank { "RO-$id" }
+}
+
 class StockRepository {
 
     private val client
         get() = SupabaseClientProvider.client
+
+    internal suspend fun deliveredReorders(): List<StockInReorder> = withContext(Dispatchers.IO) {
+        client.from("reorders").select(
+            columns = Columns.raw(
+                "id,reference,quantity," +
+                    "product:products!csiss_reorders_product_id_fkey(product_id,product_code,product_name,category,unit,is_active)," +
+                    "supplier:suppliers!csiss_reorders_supplier_id_fkey(supplier_id,supplier_name,is_active)"
+            )
+        ) {
+            filter { eq("status", "DELIVERED") }
+            order("id", Order.DESCENDING)
+        }.decodeList()
+    }
+
+    internal suspend fun receiveReorder(
+        reorderId: Long,
+        storageId: Long,
+        batchCode: String,
+        quantity: Double,
+        expiryDate: String,
+        notes: String?
+    ): InventoryBatch = withContext(Dispatchers.IO) {
+        client.postgrest.rpc("reorder_receive_stock", buildJsonObject {
+            put("p_reorder_id", JsonPrimitive(reorderId))
+            put("p_storage_id", JsonPrimitive(storageId))
+            put("p_batch_code", JsonPrimitive(batchCode))
+            put("p_quantity", JsonPrimitive(quantity))
+            put("p_expiry_date", JsonPrimitive(expiryDate))
+            put("p_notes", notes?.let { JsonPrimitive(it) } ?: JsonNull)
+        }).decodeAs()
+    }
 
     suspend fun loadLive(): StockSnapshot = withContext(Dispatchers.IO) {
         coroutineScope {

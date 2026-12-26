@@ -2,6 +2,8 @@ package com.csiss.inventory.ui.stock
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.csiss.inventory.data.EnrichedBatch
+import com.csiss.inventory.data.StockInReorder
 import com.csiss.inventory.data.StockRepository
 import com.csiss.inventory.data.StockSnapshot
 import com.csiss.inventory.data.friendlySupabaseError
@@ -16,6 +18,7 @@ import kotlinx.coroutines.launch
 sealed interface StockEvent {
     data class StockInSaved(val movementId: Long) : StockEvent
     data class MovementSaved(val label: String) : StockEvent
+    data class ReorderReceived(val label: EnrichedBatch) : StockEvent
 }
 
 data class StockUiState(
@@ -72,7 +75,9 @@ class StockViewModel(
         }
     }
 
-    fun receiveStockBatch(
+    internal suspend fun deliveredReorders(): List<StockInReorder> = repository.deliveredReorders()
+
+    internal fun receiveStockBatch(
         productId: Long,
         supplierId: Long?,
         storageId: Long,
@@ -80,12 +85,31 @@ class StockViewModel(
         quantity: Double,
         expiryDate: String,
         referenceCode: String?,
-        notes: String?
+        notes: String?,
+        reorder: StockInReorder? = null
     ) {
         if (_uiState.value.isSubmitting) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, submitError = null) }
             try {
+                if (reorder != null) {
+                    val batch = repository.receiveReorder(reorder.id, storageId, batchCode, quantity, expiryDate, notes)
+                    _uiState.update {
+                        val label = EnrichedBatch(
+                            batch = batch,
+                            product = reorder.product,
+                            supplier = reorder.supplier,
+                            storage = it.snapshot?.storageAreas?.firstOrNull { zone -> zone.storageId == batch.storageId }
+                        )
+                        it.copy(
+                            isSubmitting = false,
+                            bannerMessage = "Stock In saved for ${reorder.displayReference}.",
+                            event = StockEvent.ReorderReceived(label)
+                        )
+                    }
+                    refresh()
+                    return@launch
+                }
                 val createdTx = repository.receiveStockBatch(
                     productId = productId,
                     supplierId = supplierId,

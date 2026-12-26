@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.EnrichedBatch
 import com.csiss.inventory.data.ProductItem
+import com.csiss.inventory.data.StockInReorder
 import com.csiss.inventory.data.StockTransaction
 import com.csiss.inventory.data.StorageArea
 import com.csiss.inventory.data.SupplierItem
@@ -77,6 +78,7 @@ import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
@@ -146,6 +148,7 @@ fun StockScreen(
                 stockOutBatchId = null
                 viewModel.consumeEvent()
             }
+            is StockEvent.ReorderReceived -> showStockInDialog = false
             null -> Unit
         }
     }
@@ -460,25 +463,39 @@ fun StockScreen(
         }
     }
 
-    if (qrPreviewTarget != null) {
+    val receivedReorder = uiState.event as? StockEvent.ReorderReceived
+    if (receivedReorder != null) {
+        BatchQrPreviewDialog(item = receivedReorder.label, onDismiss = viewModel::consumeEvent)
+    } else if (qrPreviewTarget != null) {
         BatchQrPreviewDialog(
             item = qrPreviewTarget,
             onDismiss = { qrPreviewBatchId = null }
         )
     }
 
-    if (showStockInDialog && snapshot != null) {
+    if (showStockInDialog && snapshot != null && receivedReorder == null) {
+        val reorderOptions by produceState<Result<List<StockInReorder>>?>(null, viewModel) {
+            value = try {
+                Result.success(viewModel.deliveredReorders())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
         StockInDialog(
             products = snapshot.products,
             storages = snapshot.storageAreas,
             suppliers = snapshot.suppliers,
             busy = uiState.isSubmitting,
             submitError = uiState.submitError,
+            reorderOptions = reorderOptions,
+            onReorderChanged = viewModel::clearSubmitError,
             onDismiss = {
                 viewModel.clearSubmitError()
                 showStockInDialog = false
             },
-            onSubmit = { productId, supplierId, storageId, batchCode, qty, expiry, ref, notes ->
+            onSubmit = { reorder, productId, supplierId, storageId, batchCode, qty, expiry, ref, notes ->
                 viewModel.receiveStockBatch(
                     productId = productId,
                     supplierId = supplierId,
@@ -487,7 +504,8 @@ fun StockScreen(
                     quantity = qty,
                     expiryDate = expiry,
                     referenceCode = ref,
-                    notes = notes
+                    notes = notes,
+                    reorder = reorder
                 )
             }
         )
@@ -829,10 +847,16 @@ private fun StockInDialog(
     suppliers: List<SupplierItem>,
     busy: Boolean,
     submitError: String?,
+    reorderOptions: Result<List<StockInReorder>>?,
+    onReorderChanged: () -> Unit,
     onDismiss: () -> Unit,
-    onSubmit: (Long, Long?, Long, String, Double, String, String?, String?) -> Unit
+    onSubmit: (StockInReorder?, Long, Long?, Long, String, Double, String, String?, String?) -> Unit
 ) {
     val context = LocalContext.current
+    var selectedReorderId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val deliveredReorders = reorderOptions?.getOrNull().orEmpty()
+    val reorder = deliveredReorders.firstOrNull { it.id == selectedReorderId }
+    val usingReorder = selectedReorderId != null
     var selectedProductId by rememberSaveable { mutableStateOf(products.firstOrNull()?.productId) }
     var selectedStorageId by rememberSaveable { mutableStateOf(storages.firstOrNull()?.storageId) }
     var selectedSupplierId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -847,15 +871,29 @@ private fun StockInDialog(
     var notes by rememberSaveable { mutableStateOf("") }
     var localScanError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val selectedProduct = products.firstOrNull { it.productId == selectedProductId } ?: products.firstOrNull()
+    val selectedProduct = if (usingReorder) reorder?.product
+        else products.firstOrNull { it.productId == selectedProductId } ?: products.firstOrNull()
     val selectedStorage = storages.firstOrNull { it.storageId == selectedStorageId } ?: storages.firstOrNull()
-    val selectedSupplier = selectedSupplierId?.let { id -> suppliers.firstOrNull { it.supplierId == id } }
+    val selectedSupplier = if (usingReorder) reorder?.supplier
+        else suppliers.firstOrNull { it.supplierId == selectedSupplierId }
+    val resolvedReference = reorder?.displayReference ?: referenceCode
+    val blockingError = when {
+        !usingReorder -> null
+        reorder == null -> "The selected reorder is unavailable. Choose another reorder or clear the selection."
+        selectedSupplier == null -> "The supplier on this reorder is unavailable."
+        !selectedSupplier.isActive -> "Supplier ${selectedSupplier.supplierName} is inactive."
+        selectedProduct == null -> "The product on this reorder is unavailable."
+        !selectedProduct.isActive -> "Product ${selectedProduct.productName} is inactive."
+        else -> null
+    }
 
     val parsedQty = quantity.trim().replace(',', '.').toDoubleOrNull()
     val qtyValid = parsedQty != null && parsedQty.isFinite() && parsedQty > 0.0
     val trimmedBatchCode = batchCode.trim()
     val batchCodeValid = trimmedBatchCode.isNotEmpty() && trimmedBatchCode.length <= 50
-    val valid = selectedProduct != null && selectedStorage != null && batchCodeValid && qtyValid
+    val matchesOrder = reorder == null || parsedQty == reorder.quantity
+    val valid = blockingError == null && selectedProduct != null && selectedStorage != null && batchCodeValid && qtyValid &&
+        matchesOrder
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -867,7 +905,29 @@ private fun StockInDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                val activeError = submitError ?: localScanError
+                DropdownSelector(
+                    label = "Delivered Reorder (Optional)",
+                    items = deliveredReorders,
+                    selected = reorder,
+                    enabled = !busy && (deliveredReorders.isNotEmpty() || usingReorder),
+                    itemLabel = { "${it.displayReference} · ${it.product?.productName.orEmpty()}" },
+                    onSelect = {
+                        selectedReorderId = it.id
+                        onReorderChanged()
+                    },
+                    allowClear = true,
+                    clearLabel = "Manual Stock In",
+                    onClear = {
+                        selectedReorderId = null
+                        onReorderChanged()
+                    }
+                )
+                when {
+                    reorderOptions == null -> Text("Loading delivered reorders…", fontSize = 12.sp, color = Muted)
+                    reorderOptions.isFailure -> Text("Couldn't load reorders. Reopen Stock In to retry.", fontSize = 12.sp, color = Muted)
+                    deliveredReorders.isEmpty() -> Text("No delivered reorders to receive.", fontSize = 12.sp, color = Muted)
+                }
+                val activeError = blockingError ?: submitError ?: localScanError
                 if (!activeError.isNullOrBlank()) {
                     Surface(
                         color = Color(0xFFFDECEF),
@@ -886,7 +946,7 @@ private fun StockInDialog(
                     label = "Product",
                     items = products,
                     selected = selectedProduct,
-                    enabled = !busy,
+                    enabled = !busy && !usingReorder,
                     itemLabel = { "${it.productName} (${it.unit})" },
                     onSelect = { selectedProductId = it.productId }
                 )
@@ -899,10 +959,10 @@ private fun StockInDialog(
                     onSelect = { selectedStorageId = it.storageId }
                 )
                 DropdownSelector(
-                    label = "Supplier (Optional)",
+                    label = if (usingReorder) "Supplier" else "Supplier (Optional)",
                     items = suppliers,
                     selected = selectedSupplier,
-                    enabled = !busy,
+                    enabled = !busy && !usingReorder,
                     allowClear = true,
                     clearLabel = "None (No Supplier)",
                     onClear = { selectedSupplierId = null },
@@ -946,7 +1006,10 @@ private fun StockInDialog(
                     label = { Text("Quantity (${selectedProduct?.unit ?: "units"})") },
                     singleLine = true,
                     enabled = !busy,
-                    isError = quantity.isNotBlank() && !qtyValid,
+                    isError = quantity.isNotBlank() && (!qtyValid || !matchesOrder),
+                    supportingText = reorder?.let {
+                        { Text("Ordered quantity: ${it.quantity.toBigDecimal().stripTrailingZeros().toPlainString()} ${selectedProduct?.unit.orEmpty()}") }
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     shape = FieldShape,
                     modifier = Modifier.fillMaxWidth()
@@ -973,11 +1036,12 @@ private fun StockInDialog(
                     Text("Expiry Date: $label", color = Ink)
                 }
                 OutlinedTextField(
-                    value = referenceCode,
+                    value = resolvedReference,
                     onValueChange = { if (it.length <= 50) referenceCode = it },
-                    label = { Text("PO / Reorder Reference (Optional)") },
+                    label = { Text(if (usingReorder) "Reorder Reference" else "PO / Reorder Reference (Optional)") },
                     singleLine = true,
                     enabled = !busy,
+                    readOnly = usingReorder,
                     shape = FieldShape,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1000,13 +1064,14 @@ private fun StockInDialog(
                     val s = selectedStorage ?: return@Button
                     val q = parsedQty ?: return@Button
                     onSubmit(
+                        reorder,
                         p.productId,
                         selectedSupplier?.supplierId,
                         s.storageId,
                         batchCode.trim(),
                         q,
                         expiryDate,
-                        referenceCode.trim().ifBlank { null },
+                        resolvedReference.trim().ifBlank { null },
                         notes.trim().ifBlank { null }
                     )
                 }
