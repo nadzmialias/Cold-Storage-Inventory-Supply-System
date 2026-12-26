@@ -33,6 +33,22 @@ object PendingPasswordSetupGuard {
     private const val PREFS_NAME = "csiss_auth_flow"
     private const val KEY_PENDING = "pending_password_setup"
 
+    private val activeSetupActivityTokens = mutableSetOf<Int>()
+
+    @Synchronized
+    fun markActivityActive(activity: Any) {
+        activeSetupActivityTokens.add(System.identityHashCode(activity))
+    }
+
+    @Synchronized
+    fun markActivityInactive(activity: Any) {
+        activeSetupActivityTokens.remove(System.identityHashCode(activity))
+    }
+
+    val isSetupActivityActive: Boolean
+        @Synchronized
+        get() = activeSetupActivityTokens.isNotEmpty()
+
     fun markPending(context: Context) {
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -81,6 +97,10 @@ class Authentication {
             email = email.trim().lowercase(),
             redirectUrl = AUTH_CALLBACK_URL
         )
+    }
+
+    fun currentUserId(): String? {
+        return client.auth.currentUserOrNull()?.id
     }
 
     fun currentUserEmail(): String? {

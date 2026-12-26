@@ -3,9 +3,12 @@ package com.csiss.inventory.data
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import androidx.annotation.RequiresApi
 import com.csiss.inventory.ui.inventory.Product
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
@@ -20,12 +23,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.util.Locale
 import java.util.UUID
 
 private const val MAX_UPLOAD_DIMENSION = 1024
 private const val MAX_UPLOAD_BYTES = 2 * 1024 * 1024 // 2 MB cap after compression
+private const val MAX_RAW_INPUT_BYTES = 25 * 1024 * 1024 // 25 MB safety cap when reading raw URI stream
 private const val UPLOAD_JPEG_QUALITY = 85
 
 @Serializable
@@ -182,13 +187,17 @@ private suspend fun uploadProductImage(
     resolver: ContentResolver,
     uri: Uri
 ): String = withContext(Dispatchers.IO) {
-    val mimeType = resolver.getType(uri).orEmpty()
-    if (mimeType.isNotEmpty() && !mimeType.startsWith("image/")) {
+    val mimeType = resolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+    if (
+        mimeType.isNotEmpty() &&
+        !mimeType.startsWith("image/") &&
+        mimeType != "application/octet-stream"
+    ) {
         error("Please choose a valid image file.")
     }
 
     val decoded = decodeSampledBitmapFromUri(resolver, uri, MAX_UPLOAD_DIMENSION)
-        ?: error("Couldn't read the selected image. Choose a JPG, PNG, WebP, or HEIC photo.")
+        ?: error("Couldn't read the selected image. Choose a JPG, PNG, WebP, HEIC, or AVIF photo.")
 
     val bytes = try {
         val output = ByteArrayOutputStream()
@@ -229,40 +238,42 @@ internal fun decodeSampledBitmapFromUri(
     uri: Uri,
     maxDimension: Int
 ): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, bounds)
-    } ?: return null
+    // Prefer Android ImageDecoder on API 28+ so AVIF, HEIC/HEIF, WebP, PNG, JPEG, and EXIF rotation all work natively.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decodedViaImageDecoder = try {
+            val source = ImageDecoder.createSource(resolver, uri)
+            decodeWithImageDecoder(source, maxDimension)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (decodedViaImageDecoder != null) return decodedViaImageDecoder
+    }
 
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-    val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDimension)
-    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-    val rawBitmap = resolver.openInputStream(uri)?.use { stream ->
-        BitmapFactory.decodeStream(stream, null, decodeOpts)
-    } ?: return null
-
-    val rotationDegrees = resolver.openInputStream(uri)?.use { stream ->
-        runCatching {
-            when (ExifInterface(stream).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
-                else -> 0f
-            }
-        }.getOrDefault(0f)
-    } ?: 0f
-
-    return rotateAndScaleBitmap(rawBitmap, rotationDegrees, maxDimension)
+    // Single-pass stream read fallback (avoids providers that fail when opened multiple times).
+    val rawBytes = readBoundedBytes(resolver, uri) ?: return null
+    return decodeSampledBitmapFromBytes(rawBytes, maxDimension)
 }
 
 internal fun decodeSampledBitmapFromBytes(
     bytes: ByteArray,
     maxDimension: Int
 ): Bitmap? {
+    if (bytes.isEmpty()) return null
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decodedViaImageDecoder = try {
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+            decodeWithImageDecoder(source, maxDimension)
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (decodedViaImageDecoder != null) return decodedViaImageDecoder
+    }
+
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -286,6 +297,49 @@ internal fun decodeSampledBitmapFromBytes(
     }.getOrDefault(0f)
 
     return rotateAndScaleBitmap(rawBitmap, rotationDegrees, maxDimension)
+}
+
+@RequiresApi(Build.VERSION_CODES.P)
+private fun decodeWithImageDecoder(
+    source: ImageDecoder.Source,
+    maxDimension: Int
+): Bitmap? {
+    return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        // Software allocator is required for Bitmap.compress() and Compose asImageBitmap().
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val width = info.size.width
+        val height = info.size.height
+        val longest = maxOf(width, height)
+        if (longest > maxDimension && width > 0 && height > 0) {
+            val scale = maxDimension.toFloat() / longest.toFloat()
+            decoder.setTargetSize(
+                (width * scale).toInt().coerceAtLeast(1),
+                (height * scale).toInt().coerceAtLeast(1)
+            )
+        }
+    }
+}
+
+private fun readBoundedBytes(resolver: ContentResolver, uri: Uri): ByteArray? {
+    return try {
+        resolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_RAW_INPUT_BYTES) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    } catch (_: OutOfMemoryError) {
+        null
+    } catch (_: Exception) {
+        null
+    }
 }
 
 private fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
