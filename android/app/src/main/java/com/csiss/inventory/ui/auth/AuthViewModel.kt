@@ -92,6 +92,8 @@ class AuthViewModel(
 
         quietRefreshJob = viewModelScope.launch {
             try {
+                // Skip if supabase-kt is still restoring its in-memory session after returning from background.
+                if (repository.currentUserId() != expectedUserId) return@launch
                 val updated = repository.getCurrentProfile()
                 val latest = _uiState.value
                 if (latest.isSigningOut || latest.activeUserId != expectedUserId) return@launch

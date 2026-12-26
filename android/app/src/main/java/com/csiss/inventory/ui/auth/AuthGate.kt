@@ -37,6 +37,7 @@ fun CsissAuthGate(
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
+    var needsForegroundProfileCheck by remember { mutableStateOf(false) }
 
     val sessionUserId =
         (sessionStatus as? SessionStatus.Authenticated)
@@ -48,10 +49,8 @@ fun CsissAuthGate(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> {
-                    if (!PendingPasswordSetupGuard.isPending(appContext)) {
-                        authViewModel.refreshProfileQuietly()
-                    }
+                Lifecycle.Event.ON_STOP -> {
+                    needsForegroundProfileCheck = true
                 }
                 Lifecycle.Event.ON_RESUME -> isResumed = true
                 Lifecycle.Event.ON_PAUSE -> isResumed = false
@@ -60,6 +59,19 @@ fun CsissAuthGate(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Re-verify active status once both foregrounded AND Supabase has finished restoring Authenticated status.
+    LaunchedEffect(needsForegroundProfileCheck, isResumed, sessionUserId) {
+        if (
+            needsForegroundProfileCheck &&
+            isResumed &&
+            sessionUserId != null &&
+            !PendingPasswordSetupGuard.isPending(appContext)
+        ) {
+            needsForegroundProfileCheck = false
+            authViewModel.refreshProfileQuietly()
+        }
     }
 
     val isPendingSetupAbandoned =

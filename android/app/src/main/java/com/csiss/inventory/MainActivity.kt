@@ -92,6 +92,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Prevent Android from stacking a fresh MainActivity (resetting to Stock) when tapping the
+        // launcher icon after the task was opened via Android Studio, APK installer, invite flow, or a notification.
+        if (
+            !isTaskRoot &&
+            intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true &&
+            intent?.action == Intent.ACTION_MAIN
+        ) {
+            finish()
+            return
+        }
         if (savedInstanceState == null) {
             pendingRouteFromIntent = intent?.getStringExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)
             intent?.removeExtra(AlertNotificationHelper.EXTRA_OPEN_ROUTE)

@@ -99,6 +99,10 @@ class Authentication {
         )
     }
 
+    fun currentUserId(): String? {
+        return client.auth.currentUserOrNull()?.id
+    }
+
     fun currentUserEmail(): String? {
         return client.auth.currentUserOrNull()?.email
     }

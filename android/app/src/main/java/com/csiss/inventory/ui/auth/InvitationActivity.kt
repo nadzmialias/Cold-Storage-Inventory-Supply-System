@@ -319,6 +319,8 @@ class InvitationActivity : ComponentActivity() {
     private fun openLogin() {
         startActivity(
             Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TASK
             }
