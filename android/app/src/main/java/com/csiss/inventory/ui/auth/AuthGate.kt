@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.data.CsissUser
+import com.csiss.inventory.data.PendingPasswordSetupGuard
 import com.csiss.inventory.data.SupabaseClientProvider
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -33,12 +34,38 @@ fun CsissAuthGate(
 
     val sessionStatus by auth.sessionStatus.collectAsState()
     val uiState by authViewModel.uiState.collectAsState()
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
 
     val sessionUserId =
         (sessionStatus as? SessionStatus.Authenticated)
             ?.session
             ?.user
             ?.id
+
+    // Track MainActivity foreground state so backgrounded MainActivity never signs out an active InvitationActivity session.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (!PendingPasswordSetupGuard.isPending(appContext)) {
+                        authViewModel.refreshProfileQuietly()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isPendingSetupAbandoned =
+        isResumed &&
+            PendingPasswordSetupGuard.isPending(appContext) &&
+            !PendingPasswordSetupGuard.isSetupActivityActive
 
     // Clear profile and shell session state on genuine sign-out or revocation.
     LaunchedEffect(sessionStatus) {
@@ -54,22 +81,14 @@ fun CsissAuthGate(
         }
     }
 
-    // Load profile when signed in or restored (and reject unfinished invite sessions).
-    LaunchedEffect(sessionUserId) {
-        if (sessionUserId != null) {
+    // Load profile when signed in/restored, and only enforce pending-setup cleanup when MainActivity is resumed.
+    LaunchedEffect(sessionUserId, isResumed) {
+        if (isPendingSetupAbandoned) {
+            onSessionCleared()
+            authViewModel.clearAbandonedPendingSetup(appContext)
+        } else if (sessionUserId != null && !PendingPasswordSetupGuard.isPending(appContext)) {
             authViewModel.onAuthenticatedSession(sessionUserId, appContext)
         }
-    }
-
-    // Re-verify active status when returning to foreground.
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) {
-                authViewModel.refreshProfileQuietly()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val logout: () -> Unit = {
@@ -81,6 +100,10 @@ fun CsissAuthGate(
     val profileError = uiState.profileError
 
     when {
+        isPendingSetupAbandoned -> {
+            AuthLoading()
+        }
+
         sessionStatus is SessionStatus.NotAuthenticated -> {
             LoginScreen()
         }

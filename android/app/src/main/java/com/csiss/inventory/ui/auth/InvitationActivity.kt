@@ -58,6 +58,7 @@ class InvitationActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PendingPasswordSetupGuard.markActivityActive(this)
 
         WindowCompat.getInsetsController(
             window,
@@ -129,8 +130,24 @@ class InvitationActivity : ComponentActivity() {
         outState.putBoolean(STATE_TEMP_SESSION, createdTemporarySession)
     }
 
+    override fun onResume() {
+        super.onResume()
+        PendingPasswordSetupGuard.markActivityActive(this)
+    }
+
+    override fun onStop() {
+        PendingPasswordSetupGuard.markActivityInactive(this)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        PendingPasswordSetupGuard.markActivityInactive(this)
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        PendingPasswordSetupGuard.markActivityActive(this)
         setIntent(intent)
         handleInvitation(intent)
     }

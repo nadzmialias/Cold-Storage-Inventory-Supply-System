@@ -111,17 +111,37 @@ fun SetPasswordScreen(
             lineHeight = 21.sp
         )
 
-        if (!correctSession) {
-            LinearProgressIndicator(
-                modifier = Modifier.fillMaxWidth(),
-                color = Navy
-            )
+        if (!saving && !correctSession) {
+            if (sessionStatus is SessionStatus.Initializing) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Navy
+                )
 
-            Text(
-                text = "Finishing secure sign-in...",
-                color = Muted,
-                fontSize = 12.sp
-            )
+                Text(
+                    text = "Finishing secure sign-in...",
+                    color = Muted,
+                    fontSize = 12.sp
+                )
+            } else {
+                Surface(
+                    color = Color(0xFFFFF1F2),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isPasswordReset) {
+                            "Your reset session is no longer active. Please return to Login and request a new reset link."
+                        } else {
+                            "Your invitation session is no longer active. Please return to Login and open a fresh invitation link."
+                        },
+                        color = Color(0xFFB42332),
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
         }
 
         OutlinedTextField(

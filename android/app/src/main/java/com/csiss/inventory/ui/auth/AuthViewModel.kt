@@ -41,16 +41,23 @@ class AuthViewModel(
         _uiState.value = AuthUiState()
     }
 
+    fun clearAbandonedPendingSetup(appContext: Context) {
+        if (PendingPasswordSetupGuard.isSetupActivityActive) return
+        profileJob?.cancel()
+        quietRefreshJob?.cancel()
+        _uiState.update { it.copy(profile = null, isLoadingProfile = true) }
+        profileJob = viewModelScope.launch {
+            repository.signOut()
+            PendingPasswordSetupGuard.clear(appContext)
+            _uiState.value = AuthUiState()
+        }
+    }
+
     fun onAuthenticatedSession(userId: String, appContext: Context) {
-        // Block unfinished invite/reset sessions from entering MainActivity.
+        // Block unfinished invite/reset sessions from entering MainActivity once InvitationActivity is no longer active.
         if (PendingPasswordSetupGuard.isPending(appContext)) {
-            profileJob?.cancel()
-            quietRefreshJob?.cancel()
-            _uiState.update { it.copy(profile = null, isLoadingProfile = true) }
-            profileJob = viewModelScope.launch {
-                repository.signOut()
-                PendingPasswordSetupGuard.clear(appContext)
-                _uiState.value = AuthUiState()
+            if (!PendingPasswordSetupGuard.isSetupActivityActive) {
+                clearAbandonedPendingSetup(appContext)
             }
             return
         }
