@@ -520,7 +520,9 @@ class MainActivity : ComponentActivity() {
                                 startDestination = initialRoute,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .padding(innerPadding),
+                                    .padding(innerPadding)
+                                    .consumeWindowInsets(innerPadding)
+                                    .imePadding(),
                                 enterTransition = { EnterTransition.None },
                                 exitTransition = { ExitTransition.None },
                                 popEnterTransition = { EnterTransition.None },

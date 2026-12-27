@@ -80,7 +80,11 @@ internal fun ProductForm(
         if (it != null) photo = it
     }
 
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
         item {
             ScreenTitle(
                 title = if (product == null) "Add product" else "Edit product",

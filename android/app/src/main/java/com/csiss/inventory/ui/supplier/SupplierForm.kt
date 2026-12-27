@@ -45,6 +45,7 @@ internal fun SupplierForm(
     val isEdit = supplier != null
 
     LazyColumn(
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
