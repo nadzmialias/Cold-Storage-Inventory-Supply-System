@@ -184,76 +184,13 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === "delete") {
-      const [batchCheck, reorderCheck, claimCheck] = await Promise.all([
-        admin.from("inventory_batches").select("batch_id", { count: "exact", head: true }).eq("supplier_id", supplierId),
-        admin.from("reorders").select("id", { count: "exact", head: true }).eq("supplier_id", supplierId),
-        admin.from("supplier_claims").select("id", { count: "exact", head: true }).eq("supplier_id", supplierId),
-      ]);
-
-      const linkedRecords =
-        (batchCheck.count ?? 0) + (reorderCheck.count ?? 0) + (claimCheck.count ?? 0);
-
-      if (linkedRecords > 0) {
-        return jsonResponse(
-          {
-            code: "SUPPLIER_IN_USE",
-            message:
-              "This supplier is linked to existing batches, reorders, or claims. Deactivate it instead.",
-          },
-          409
-        );
-      }
-
-      // Detach users.supplier_id so the foreign key does not block supplier deletion.
-      if (linkedUserIds.size > 0) {
-        const { error: detachErr } = await admin
-          .from("users")
-          .update({ supplier_id: null })
-          .eq("supplier_id", supplierId);
-        if (detachErr) {
-          console.error("Failed to detach users.supplier_id:", detachErr);
-          return jsonResponse({ code: "DELETE_FAILED", message: "Unable to delete supplier." }, 500);
-        }
-      }
-
-      const { error: delSupplierErr } = await admin
-        .from("suppliers")
-        .delete()
-        .eq("supplier_id", supplierId);
-
-      if (delSupplierErr) {
-        console.error("public.suppliers delete failed:", delSupplierErr);
-        for (const uid of linkedUserIds) {
-          await admin.from("users").update({ supplier_id: supplierId }).eq("user_id", uid);
-        }
-        return jsonResponse(
-          {
-            code: "SUPPLIER_IN_USE",
-            message:
-              "This supplier is linked to existing records and cannot be deleted. Deactivate it instead.",
-          },
-          409
-        );
-      }
-
-      // Clean up linked portal accounts; ban instead of deleting if historical rows reference user_id.
-      for (const uid of linkedUserIds) {
-        const { error: delProfileErr } = await admin
-          .from("users")
-          .delete()
-          .eq("user_id", uid)
-          .eq("role", "SUPPLIER");
-
-        if (delProfileErr) {
-          await admin.from("users").update({ status: "INACTIVE" }).eq("user_id", uid);
-          await admin.auth.admin.updateUserById(uid, { ban_duration: PERMANENT_BAN_DURATION });
-        } else {
-          const { error: delAuthErr } = await admin.auth.admin.deleteUser(uid);
-          if (delAuthErr) console.error("Failed to delete supplier auth account:", delAuthErr);
-        }
-      }
-
-      return jsonResponse({ success: true, message: "Supplier deleted." }, 200);
+      return jsonResponse(
+        {
+          code: "DELETE_DISABLED",
+          message: "Suppliers cannot be deleted. Set the supplier as inactive instead.",
+        },
+        405
+      );
     }
 
     return jsonResponse({ code: "UNKNOWN_ACTION", message: "Unknown action." }, 400);

@@ -81,6 +81,7 @@ data class SupplierClaim(
     @SerialName("reason_category") val reasonCategory: String,
     @SerialName("reason_description") val reasonDescription: String,
     @SerialName("evidence_url") val evidenceUrl: String? = null,
+    @SerialName("evidence_note") val evidenceNote: String? = null,
     val status: String = "PENDING",
     val priority: String = "NORMAL",                           // LOW | NORMAL | HIGH | URGENT
     @SerialName("resolution_reference") val resolutionReference: String? = null,
@@ -158,6 +159,7 @@ class ClaimRepository(private val client: SupabaseClient) {
         reasonCategory: String,
         reasonDescription: String,
         evidenceUrl: String?,
+        evidenceNote: String?,
         priority: String
     ): Long = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
@@ -173,6 +175,7 @@ class ClaimRepository(private val client: SupabaseClient) {
                 put("p_priority", JsonPrimitive(priority))
                 put("p_description", JsonPrimitive(reasonDescription))
                 put("p_evidence", evidenceUrl?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("p_evidence_note", evidenceNote?.let { JsonPrimitive(it) } ?: JsonNull)
             }
         ).decodeAs()
     }
@@ -234,24 +237,64 @@ class ClaimRepository(private val client: SupabaseClient) {
     suspend fun uploadRefundQrImage(
         resolver: ContentResolver,
         uri: Uri
+    ): String = uploadClaimImage(
+        resolver = resolver,
+        uri = uri,
+        folder = CLAIM_QR_FOLDER,
+        preferLosslessPng = true,
+        invalidMimeMessage = "Please choose a valid image file for the payment QR code.",
+        unreadableMessage = "Couldn't read the selected QR image. Choose a PNG, JPG, WebP, or HEIC picture.",
+        tooLargeMessage = "QR image is too large to upload. Please choose a smaller picture."
+    )
+
+    /**
+     * Compresses and uploads a claim evidence photo under product-images/claim-evidence/.
+     */
+    suspend fun uploadEvidenceImage(
+        resolver: ContentResolver,
+        uri: Uri
+    ): String = uploadClaimImage(
+        resolver = resolver,
+        uri = uri,
+        folder = CLAIM_EVIDENCE_FOLDER,
+        preferLosslessPng = false,
+        invalidMimeMessage = "Please choose a valid image file for the claim evidence.",
+        unreadableMessage = "Couldn't read the selected evidence photo. Choose a PNG, JPG, WebP, or HEIC picture.",
+        tooLargeMessage = "Evidence photo is too large to upload. Please choose a smaller picture."
+    )
+
+    private suspend fun uploadClaimImage(
+        resolver: ContentResolver,
+        uri: Uri,
+        folder: String,
+        preferLosslessPng: Boolean,
+        invalidMimeMessage: String,
+        unreadableMessage: String,
+        tooLargeMessage: String
     ): String = withContext(Dispatchers.IO) {
         val mimeType = resolver.getType(uri).orEmpty()
         if (mimeType.isNotEmpty() && !mimeType.startsWith("image/") && mimeType != "application/octet-stream") {
-            error("Please choose a valid image file for the payment QR code.")
+            error(invalidMimeMessage)
         }
 
         val decoded = decodeQrBitmapFromUri(resolver, uri, MAX_QR_DIMENSION)
-            ?: error("Couldn't read the selected QR image. Choose a PNG, JPG, WebP, or HEIC picture.")
+            ?: error(unreadableMessage)
 
         val (ext, bytes) = try {
-            val pngOut = ByteArrayOutputStream()
-            decoded.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
-            val pngBytes = pngOut.toByteArray()
-            if (pngBytes.isNotEmpty() && pngBytes.size <= MAX_QR_BYTES) {
-                "png" to pngBytes
+            if (preferLosslessPng) {
+                val pngOut = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+                val pngBytes = pngOut.toByteArray()
+                if (pngBytes.isNotEmpty() && pngBytes.size <= MAX_QR_BYTES) {
+                    "png" to pngBytes
+                } else {
+                    val jpgOut = ByteArrayOutputStream()
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpgOut)
+                    "jpg" to jpgOut.toByteArray()
+                }
             } else {
                 val jpgOut = ByteArrayOutputStream()
-                decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpgOut)
+                decoded.compress(Bitmap.CompressFormat.JPEG, 88, jpgOut)
                 "jpg" to jpgOut.toByteArray()
             }
         } finally {
@@ -259,17 +302,17 @@ class ClaimRepository(private val client: SupabaseClient) {
         }
 
         if (bytes.isEmpty() || bytes.size > MAX_QR_BYTES) {
-            error("QR image is too large to upload. Please choose a smaller picture.")
+            error(tooLargeMessage)
         }
 
-        val path = "$CLAIM_QR_FOLDER/${UUID.randomUUID()}.$ext"
+        val path = "$folder/${UUID.randomUUID()}.$ext"
         client.storage
             .from(CLAIM_QR_BUCKET)
             .upload(path, bytes)
         path
     }
 
-    /** Best-effort cleanup of an uploaded QR image if the RPC call fails. */
+    /** Best-effort cleanup of an uploaded storage image if a save or RPC call fails. */
     suspend fun deleteQrImageQuietly(path: String?) {
         if (path.isNullOrBlank()) return
         try {
@@ -282,7 +325,7 @@ class ClaimRepository(private val client: SupabaseClient) {
         }
     }
 
-    /** Downloads and decodes an authenticated QR image stored under product-images/claim-qr/. */
+    /** Downloads and decodes an authenticated claim image stored under product-images/. */
     suspend fun downloadQrBitmap(path: String, maxDimension: Int = MAX_QR_DIMENSION): Bitmap? =
         withContext(Dispatchers.IO) {
             val bytes = client.storage
@@ -319,6 +362,7 @@ class ClaimRepository(private val client: SupabaseClient) {
     private companion object {
         const val CLAIM_QR_BUCKET = "product-images"
         const val CLAIM_QR_FOLDER = "claim-qr"
+        const val CLAIM_EVIDENCE_FOLDER = "claim-evidence"
         const val MAX_QR_DIMENSION = 1024
         const val MAX_QR_BYTES = 2 * 1024 * 1024
         const val MAX_SOURCE_QR_BYTES = 15 * 1024 * 1024

@@ -4,7 +4,6 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.SupplierActionException
-import com.csiss.inventory.data.deleteSupplierData
 import com.csiss.inventory.data.friendlySupabaseError
 import com.csiss.inventory.data.inviteAndInsertSupplierData
 import com.csiss.inventory.data.loadSuppliersData
@@ -22,7 +21,6 @@ sealed interface SupplierEvent {
     data class Invited(val title: String, val message: String) : SupplierEvent
     data object Updated : SupplierEvent
     data object StatusUpdated : SupplierEvent
-    data object Deleted : SupplierEvent
 }
 
 data class SupplierUiState(
@@ -34,8 +32,6 @@ data class SupplierUiState(
     val saveError: String? = null,
     val isToggling: Boolean = false,
     val toggleError: String? = null,
-    val isDeleting: Boolean = false,
-    val deleteError: String? = null,
     val event: SupplierEvent? = null
 )
 
@@ -56,7 +52,7 @@ class SupplierViewModel : ViewModel() {
 
     fun refreshOnScreenOpen() {
         val state = _uiState.value
-        if (state.isSaving || state.isToggling || state.isDeleting || refreshJob?.isActive == true) return
+        if (state.isSaving || state.isToggling || refreshJob?.isActive == true) return
         initialLoadTriggered = true
         refresh()
     }
@@ -242,54 +238,12 @@ class SupplierViewModel : ViewModel() {
         }
     }
 
-    fun deleteSupplier(supplierId: Long) {
-        if (_uiState.value.isDeleting) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isDeleting = true, deleteError = null) }
-            try {
-                deleteSupplierData(supplierId)
-                _uiState.update { state ->
-                    state.copy(
-                        suppliers = state.suppliers.filterNot { it.id == supplierId },
-                        isDeleting = false,
-                        deleteError = null,
-                        event = SupplierEvent.Deleted
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SupplierActionException) {
-                Log.w("SupplierDelete", "${e.code}: ${e.message}")
-                _uiState.update {
-                    it.copy(
-                        isDeleting = false,
-                        deleteError = e.message.ifBlank {
-                            "Unable to delete supplier. It may be linked to existing records."
-                        }
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e("SupplierDelete", "Unexpected delete error", e)
-                _uiState.update {
-                    it.copy(
-                        isDeleting = false,
-                        deleteError = "Unable to delete supplier right now. Check your connection and try again."
-                    )
-                }
-            }
-        }
-    }
-
     fun clearSaveError() {
         _uiState.update { it.copy(saveError = null) }
     }
 
     fun clearToggleError() {
         _uiState.update { it.copy(toggleError = null) }
-    }
-
-    fun clearDeleteError() {
-        _uiState.update { it.copy(deleteError = null) }
     }
 
     fun consumeEvent() {

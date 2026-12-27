@@ -274,31 +274,3 @@ internal fun PrimaryButton(
         }
     }
 }
-
-@Composable
-internal fun OutlinedDeleteButton(
-    label: String = "Delete",
-    onClick: () -> Unit,
-    enabled: Boolean = true
-) {
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(50.dp),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (enabled) RedBorder else Line),
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color.Transparent,
-            contentColor = Red,
-            disabledContentColor = Muted
-        )
-    ) {
-        Text(
-            text = label,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
-        )
-    }
-}

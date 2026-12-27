@@ -26,8 +26,7 @@ internal fun SupplierForm(
     serverError: String? = null,
     onClearServerError: () -> Unit = {},
     back: () -> Unit,
-    save: (String, String, String, String, String, String) -> Unit,
-    delete: (() -> Unit)? = null
+    save: (String, String, String, String, String, String) -> Unit
 ) {
     var name by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.name.orEmpty()) }
     var contactPerson by rememberSaveable(supplier?.id) { mutableStateOf(supplier?.contactPerson.orEmpty()) }
@@ -254,16 +253,6 @@ internal fun SupplierForm(
                     }
                 }
             )
-        }
-
-        if (isEdit && delete != null) {
-            item {
-                OutlinedDeleteButton(
-                    label = "Delete",
-                    enabled = !isSaving,
-                    onClick = { if (!isSaving) delete() }
-                )
-            }
         }
 
         item {

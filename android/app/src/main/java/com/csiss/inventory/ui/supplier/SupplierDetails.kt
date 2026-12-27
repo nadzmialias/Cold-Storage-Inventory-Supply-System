@@ -20,8 +20,7 @@ internal fun SupplierDetails(
     isAdmin: Boolean,
     back: () -> Unit,
     edit: () -> Unit,
-    toggleActive: () -> Unit,
-    delete: () -> Unit
+    toggleActive: () -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(20.dp),
@@ -136,11 +135,6 @@ internal fun SupplierDetails(
                         label = if (supplier.isActive) "Set as Inactive" else "Set as Active",
                         onClick = toggleActive,
                         textColor = if (supplier.isActive) Yellow else Color(0xFF34D399)
-                    )
-
-                    OutlinedDeleteButton(
-                        label = "Delete",
-                        onClick = delete
                     )
                 }
             }

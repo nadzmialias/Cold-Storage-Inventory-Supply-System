@@ -78,12 +78,6 @@ private data class UpdateSupplierStatusRequest(
 )
 
 @Serializable
-private data class DeleteSupplierRequest(
-    val action: String = "delete",
-    @SerialName("supplier_id") val supplierId: Long
-)
-
-@Serializable
 private data class EdgeSupplierResponse(
     val success: Boolean = false,
     val code: String? = null,
@@ -202,19 +196,6 @@ internal suspend fun setSupplierActiveData(
     val row = parsed.supplier
         ?: throw SupplierActionException("STATUS_FAILED", "Failed to update supplier status.")
     return row.toDomain()
-}
-
-internal suspend fun deleteSupplierData(supplierId: Long) {
-    val body = supplierJson.encodeToString(
-        DeleteSupplierRequest(supplierId = supplierId)
-    )
-    callSupplierEdgeFunction(
-        functionName = "manage-supplier",
-        bodyJson = body,
-        fallbackErrorCode = "DELETE_FAILED",
-        networkErrorMessage = "Unable to reach the server to delete the supplier.",
-        fallbackErrorMessage = "Failed to delete supplier."
-    )
 }
 
 private suspend fun callSupplierEdgeFunction(

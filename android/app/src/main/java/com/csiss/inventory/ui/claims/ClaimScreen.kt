@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -31,17 +33,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.BuildConfig
 import com.csiss.inventory.data.ClaimHistory
@@ -50,6 +58,7 @@ import com.csiss.inventory.data.SupplierClaim
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
 import com.csiss.inventory.ui.components.SummaryStatsCard
+import com.csiss.inventory.ui.stock.BatchQrCodec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -100,8 +109,26 @@ internal fun clearClaimEvidenceImageCache() {
     ClaimEvidenceImageCache.clear()
 }
 
-private val UnsafeEvidenceSchemeRegex =
-    Regex("^(javascript|data|file|content|vbscript):", RegexOption.IGNORE_CASE)
+private fun launchGalleryOrFilePicker(
+    context: android.content.Context,
+    launchPhotoPicker: () -> Unit,
+    launchFilePicker: () -> Unit
+): String? {
+    val launched = runCatching {
+        if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+            launchPhotoPicker()
+        } else {
+            launchFilePicker()
+        }
+    }.isSuccess
+    if (!launched) {
+        val fallbackLaunched = runCatching { launchFilePicker() }.isSuccess
+        if (!fallbackLaunched) {
+            return "No photo picker or file browser app is available on this device."
+        }
+    }
+    return null
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,6 +163,8 @@ fun ClaimScreen(
     var resolutionDialogInitialOption by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedQrUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var qrPickError by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedEvidenceUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var evidencePickError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val qrPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -154,6 +183,26 @@ fun ClaimScreen(
             pickedQrUriString = uri.toString()
             qrPickError = null
             vm.clearActionError()
+        }
+    }
+
+    val evidencePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedEvidenceUriString = uri.toString()
+            evidencePickError = null
+            vm.clearFormError()
+        }
+    }
+
+    val evidenceFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            pickedEvidenceUriString = uri.toString()
+            evidencePickError = null
+            vm.clearFormError()
         }
     }
 
@@ -187,10 +236,12 @@ fun ClaimScreen(
 
     // Handle one-shot ViewModel events (dialogs only close on actual success!)
     LaunchedEffect(uiState.event) {
-        when (uiState.event) {
+        when (val ev = uiState.event) {
             is ClaimEvent.ClaimSaved -> {
                 showForm = false
                 editClaimId = null
+                pickedEvidenceUriString = null
+                evidencePickError = null
                 vm.consumeEvent()
             }
             is ClaimEvent.ClaimTransitioned -> {
@@ -198,9 +249,11 @@ fun ClaimScreen(
                 resolutionDialogInitialOption = null
                 pickedQrUriString = null
                 qrPickError = null
-                showDetail = false
-                selectedClaimId = null
-                vm.clearDetail()
+                if (ev.newStatus != "DISPATCHED") {
+                    showDetail = false
+                    selectedClaimId = null
+                    vm.clearDetail()
+                }
                 vm.consumeEvent()
             }
             null -> Unit
@@ -432,6 +485,8 @@ fun ClaimScreen(
             FloatingActionButton(
                 onClick = {
                     editClaimId = null
+                    pickedEvidenceUriString = null
+                    evidencePickError = null
                     vm.clearFormError()
                     showForm = true
                 },
@@ -465,6 +520,8 @@ fun ClaimScreen(
             canEditOrCancel = uiState.canEditOrCancel(selectedClaim),
             onEdit = { target ->
                 editClaimId = target.id
+                pickedEvidenceUriString = null
+                evidencePickError = null
                 vm.clearFormError()
                 showDetail = false
                 showForm = true
@@ -488,20 +545,53 @@ fun ClaimScreen(
     }
 
     if (showForm && uiState.isStaffOrAdmin) {
+        val context = LocalContext.current
         ClaimFormDialog(
             existing = editClaim,
             options = uiState.options,
+            pickedEvidenceUriString = pickedEvidenceUriString,
+            evidencePickError = evidencePickError,
             isSubmitting = uiState.isSubmitting,
             serverError = uiState.formError,
             onClearServerError = { vm.clearFormError() },
+            onPickFromGallery = {
+                evidencePickError = null
+                vm.clearFormError()
+                evidencePickError = launchGalleryOrFilePicker(
+                    context = context,
+                    launchPhotoPicker = {
+                        evidencePhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    launchFilePicker = { evidenceFilePicker.launch("image/*") }
+                )
+            },
+            onPickFromFiles = {
+                evidencePickError = null
+                vm.clearFormError()
+                val launched = runCatching { evidenceFilePicker.launch("image/*") }.isSuccess
+                if (!launched) {
+                    evidencePickError = "No file browser app is available on this device."
+                }
+            },
+            onClearPickedEvidence = {
+                pickedEvidenceUriString = null
+                evidencePickError = null
+                vm.clearFormError()
+            },
+            onDecodeUriBitmap = { uri -> vm.decodeQrBitmapFromUri(context.contentResolver, uri) },
+            onLoadStorageBitmap = { path -> vm.downloadQrBitmap(path) },
             onDismiss = {
                 if (!uiState.isSubmitting) {
                     showForm = false
                     editClaimId = null
+                    pickedEvidenceUriString = null
+                    evidencePickError = null
                     vm.clearFormError()
                 }
             },
-            onSave = { pId, sId, bId, qty, type, cat, desc, ev, pri ->
+            onSave = { pId, sId, bId, qty, type, cat, desc, existingEv, evUri, evNote, pri ->
                 vm.save(
                     claimId = editClaim?.id,
                     productId = pId,
@@ -511,7 +601,10 @@ fun ClaimScreen(
                     claimType = type,
                     reasonCat = cat,
                     reasonDesc = desc,
-                    evidenceUrl = ev,
+                    existingEvidenceUrl = existingEv,
+                    evidenceUri = evUri,
+                    resolver = if (evUri != null) context.contentResolver else null,
+                    evidenceNote = evNote,
                     priority = pri
                 )
             }
@@ -558,21 +651,15 @@ fun ClaimScreen(
             onPickFromGallery = {
                 qrPickError = null
                 vm.clearActionError()
-                val launched = runCatching {
-                    if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+                qrPickError = launchGalleryOrFilePicker(
+                    context = context,
+                    launchPhotoPicker = {
                         qrPhotoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
-                    } else {
-                        qrFilePicker.launch("image/*")
-                    }
-                }.isSuccess
-                if (!launched) {
-                    val fallbackLaunched = runCatching { qrFilePicker.launch("image/*") }.isSuccess
-                    if (!fallbackLaunched) {
-                        qrPickError = "No photo picker or file browser app is available on this device."
-                    }
-                }
+                    },
+                    launchFilePicker = { qrFilePicker.launch("image/*") }
+                )
             },
             onPickFromFiles = {
                 qrPickError = null
@@ -828,8 +915,28 @@ private fun ClaimDetailSheet(
             }
             DetailRow("Reason", claim.reasonDescription)
             claim.receiptId?.let { DetailRow("Linked Stock-In", "Movement #$it") }
-            claim.resolutionReference?.takeIf { it.isNotBlank() }?.let { DetailRow("Reference", it) }
+            claim.resolutionReference?.takeIf { it.isNotBlank() }?.let {
+                DetailRow(
+                    label = if (claim.claimType == "REPLACEMENT" && !it.trim().startsWith("MOV-", ignoreCase = true)) {
+                        "Tracking No"
+                    } else {
+                        "Reference"
+                    },
+                    value = it
+                )
+            }
             claim.resolutionNotes?.takeIf { it.isNotBlank() }?.let { DetailRow("Notes", it) }
+
+            claim.resolutionReference?.trim()
+                ?.takeIf {
+                    it.isNotBlank() &&
+                        claim.claimType == "REPLACEMENT" &&
+                        !it.startsWith("MOV-", ignoreCase = true)
+                }
+                ?.let { trackingRef ->
+                    Spacer(Modifier.height(10.dp))
+                    ClaimTrackingBarcodeSection(trackingReference = trackingRef)
+                }
 
             claim.refundQrUrl?.takeIf { it.isNotBlank() }?.let { qrUrl ->
                 Spacer(Modifier.height(10.dp))
@@ -839,9 +946,13 @@ private fun ClaimDetailSheet(
                 )
             }
 
-            claim.evidenceUrl?.takeIf { it.isNotBlank() }?.let { evidence ->
+            if (!claim.evidenceUrl.isNullOrBlank() || !claim.evidenceNote.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
-                ClaimEvidenceSection(evidenceUrl = evidence)
+                ClaimEvidenceSection(
+                    evidenceUrl = claim.evidenceUrl.orEmpty(),
+                    evidenceNote = claim.evidenceNote,
+                    onLoadStorageBitmap = onLoadQrBitmap
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -1117,11 +1228,30 @@ private fun ActionButtons(
 private fun ClaimFormDialog(
     existing: SupplierClaim?,
     options: ClaimOptions?,
+    pickedEvidenceUriString: String?,
+    evidencePickError: String?,
     isSubmitting: Boolean,
     serverError: String?,
     onClearServerError: () -> Unit,
+    onPickFromGallery: () -> Unit,
+    onPickFromFiles: () -> Unit,
+    onClearPickedEvidence: () -> Unit,
+    onDecodeUriBitmap: suspend (Uri) -> Bitmap?,
+    onLoadStorageBitmap: suspend (String) -> Bitmap?,
     onDismiss: () -> Unit,
-    onSave: (Long, Long, Long?, Double, String, String, String, String?, String) -> Unit
+    onSave: (
+        productId: Long,
+        supplierId: Long,
+        batchId: Long?,
+        qty: Double,
+        claimType: String,
+        reasonCategory: String,
+        reasonDescription: String,
+        existingEvidenceUrl: String?,
+        evidenceUri: Uri?,
+        evidenceNote: String?,
+        priority: String
+    ) -> Unit
 ) {
     val key = existing?.id ?: -1L
     var selectedProductId by rememberSaveable(key) { mutableStateOf(existing?.productId ?: 0L) }
@@ -1133,8 +1263,82 @@ private fun ClaimFormDialog(
     val defaultClaimType = existing?.claimType ?: "REPLACEMENT"
     var reasonCategory by rememberSaveable(key) { mutableStateOf(existing?.reasonCategory ?: "") }
     var reasonDescription by rememberSaveable(key) { mutableStateOf(existing?.reasonDescription ?: "") }
-    var evidenceUrl by rememberSaveable(key) { mutableStateOf(existing?.evidenceUrl ?: "") }
+    var retainedEvidenceUrl by rememberSaveable(key) { mutableStateOf(existing?.evidenceUrl ?: "") }
+    var evidenceNote by rememberSaveable(key) { mutableStateOf(existing?.evidenceNote ?: "") }
     var priority by rememberSaveable(key) { mutableStateOf(existing?.priority ?: "NORMAL") }
+
+    val pickedEvidenceUri = remember(pickedEvidenceUriString) {
+        pickedEvidenceUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    val existingEvidencePath = retainedEvidenceUrl.trim().takeIf {
+        it.startsWith("claim-evidence/", ignoreCase = true) ||
+            it.startsWith("claim-qr/", ignoreCase = true)
+    }
+    val legacyEvidenceText = retainedEvidenceUrl.trim().takeIf {
+        it.isNotBlank() && existingEvidencePath == null
+    }
+
+    var isDecodingEvidence by remember(pickedEvidenceUriString, existingEvidencePath) {
+        mutableStateOf(false)
+    }
+    var evidenceDecodeError by remember(pickedEvidenceUriString, existingEvidencePath) {
+        mutableStateOf<String?>(null)
+    }
+    val evidenceBitmap by produceState<Bitmap?>(
+        initialValue = null,
+        key1 = pickedEvidenceUriString,
+        key2 = existingEvidencePath
+    ) {
+        when {
+            pickedEvidenceUri != null -> {
+                isDecodingEvidence = true
+                evidenceDecodeError = null
+                val decoded = try {
+                    onDecodeUriBitmap(pickedEvidenceUri)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    evidenceDecodeError = e.message
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Could not read the selected evidence photo."
+                    null
+                }
+                value = decoded
+                if (decoded == null && evidenceDecodeError == null) {
+                    evidenceDecodeError = "Could not read the selected evidence photo."
+                }
+                isDecodingEvidence = false
+            }
+            existingEvidencePath != null -> {
+                val cached = ClaimEvidenceImageCache.get("ev:$existingEvidencePath")
+                if (cached != null) {
+                    value = cached
+                    isDecodingEvidence = false
+                    evidenceDecodeError = null
+                } else {
+                    isDecodingEvidence = true
+                    evidenceDecodeError = null
+                    val loaded = try {
+                        onLoadStorageBitmap(existingEvidencePath)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (loaded != null) {
+                        ClaimEvidenceImageCache.put("ev:$existingEvidencePath", loaded)
+                    }
+                    value = loaded
+                    isDecodingEvidence = false
+                }
+            }
+            else -> {
+                value = null
+                isDecodingEvidence = false
+                evidenceDecodeError = null
+            }
+        }
+    }
 
     var productExpanded by remember { mutableStateOf(false) }
     var supplierExpanded by remember { mutableStateOf(false) }
@@ -1197,15 +1401,14 @@ private fun ClaimFormDialog(
             else -> null
         }
     } else null
-    val trimmedEvidence = evidenceUrl.trim()
-    val evidenceError = if (attemptedSubmit && trimmedEvidence.isNotEmpty()) {
-        when {
-            trimmedEvidence.length > 2000 -> "Evidence reference must be 2000 characters or fewer."
-            UnsafeEvidenceSchemeRegex.containsMatchIn(trimmedEvidence) ->
-                "Unsupported link scheme. Use https:// or a plain reference note."
-            else -> null
-        }
-    } else null
+    val trimmedEvidenceNote = evidenceNote.trim()
+    val evidenceError = when {
+        !evidencePickError.isNullOrBlank() -> evidencePickError
+        !evidenceDecodeError.isNullOrBlank() -> evidenceDecodeError
+        attemptedSubmit && trimmedEvidenceNote.length > 2000 ->
+            "Evidence explanation must be 2000 characters or fewer."
+        else -> null
+    }
 
     val hasErrors = listOf(
         productError, supplierError, quantityError, categoryError, descriptionError, evidenceError
@@ -1462,17 +1665,124 @@ private fun ClaimFormDialog(
                     }
                 }
 
+                Text(
+                    text = "Evidence (optional)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Navy
+                )
+
+                val hasPickedPhoto = pickedEvidenceUri != null && evidenceDecodeError == null && evidencePickError == null
+                val hasStoredPhoto = pickedEvidenceUri == null && existingEvidencePath != null
+                val hasEvidencePhoto = hasPickedPhoto || hasStoredPhoto
+
+                if (isDecodingEvidence) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Navy
+                        )
+                        Text("Loading evidence photo…", fontSize = 12.sp, color = Muted)
+                    }
+                } else {
+                    evidenceBitmap?.let { bmp ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
+                            color = Color(0xFFF8FAFC),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Selected evidence photo preview",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                    }
+                }
+
+                if (legacyEvidenceText != null && pickedEvidenceUri == null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFF8FAFC),
+                        border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Existing reference: $legacyEvidenceText",
+                            fontSize = 12.sp,
+                            color = Muted,
+                            modifier = Modifier.padding(10.dp),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    enabled = !isSubmitting,
+                    onClick = onPickFromGallery,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(if (hasEvidencePhoto) "Change Evidence Picture" else "Upload Evidence Picture")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        enabled = !isSubmitting,
+                        onClick = onPickFromFiles
+                    ) {
+                        Text(
+                            text = "Or browse device files",
+                            color = Navy,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (hasEvidencePhoto || legacyEvidenceText != null) {
+                        Text("·", color = Muted, fontSize = 12.sp)
+                        TextButton(
+                            enabled = !isSubmitting,
+                            onClick = {
+                                retainedEvidenceUrl = ""
+                                onClearPickedEvidence()
+                            }
+                        ) {
+                            Text(
+                                text = "Remove Evidence",
+                                color = Danger,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
-                    value = evidenceUrl,
+                    value = evidenceNote,
                     onValueChange = {
-                        evidenceUrl = it
+                        evidenceNote = it
                         if (serverError != null) onClearServerError()
                     },
                     enabled = !isSubmitting,
-                    label = { Text("Evidence URL or Reference (optional)") },
+                    label = { Text("Evidence Explanation (optional)") },
+                    placeholder = { Text("Describe what is shown in the photo (optional)") },
                     isError = evidenceError != null,
                     supportingText = evidenceError?.let { msg -> { Text(msg) } },
-                    singleLine = true,
+                    minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -1487,18 +1797,16 @@ private fun ClaimFormDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && !isDecodingEvidence,
                 colors = ButtonDefaults.buttonColors(containerColor = Navy),
                 onClick = {
-                    if (isSubmitting) return@Button
+                    if (isSubmitting || isDecodingEvidence) return@Button
                     attemptedSubmit = true
                     val qty = parsedQty
                     val exceedsBatch = selectedBatch?.quantityReceived != null &&
                         qty != null && qty > selectedBatch.quantityReceived
-                    val badEvidence = trimmedEvidence.isNotEmpty() && (
-                        trimmedEvidence.length > 2000 ||
-                            UnsafeEvidenceSchemeRegex.containsMatchIn(trimmedEvidence)
-                        )
+                    val badPickedPhoto = !evidencePickError.isNullOrBlank() ||
+                        (pickedEvidenceUri != null && !evidenceDecodeError.isNullOrBlank())
                     if (qty == null || !qty.isFinite() || qty <= 0.0 ||
                         exceedsBatch ||
                         selectedProductId == 0L ||
@@ -1506,7 +1814,8 @@ private fun ClaimFormDialog(
                         reasonCategory.isBlank() ||
                         reasonDescription.isBlank() ||
                         reasonDescription.trim().length > 2000 ||
-                        badEvidence
+                        trimmedEvidenceNote.length > 2000 ||
+                        badPickedPhoto
                     ) return@Button
                     onSave(
                         selectedProductId,
@@ -1516,7 +1825,9 @@ private fun ClaimFormDialog(
                         defaultClaimType,
                         reasonCategory,
                         reasonDescription.trim(),
-                        trimmedEvidence.takeIf { it.isNotBlank() },
+                        retainedEvidenceUrl.trim().takeIf { it.isNotBlank() },
+                        if (!badPickedPhoto) pickedEvidenceUri else null,
+                        trimmedEvidenceNote.takeIf { it.isNotBlank() },
                         priority
                     )
                 }
@@ -1565,7 +1876,7 @@ private fun ClaimActionDialog(
         "REJECT" -> Quad("Reject Claim", "REJECTED", true, false)
         "CANCEL" -> Quad("Cancel Claim", "CANCELLED", false, false)
         "PROCESSING" -> Quad("Mark as Processing", "PROCESSING", false, false)
-        "DISPATCHED" -> Quad("Enter Courier Tracking Ref", "DISPATCHED", false, true)
+        "DISPATCHED" -> Quad("Confirm Dispatch", "DISPATCHED", false, false)
         "DELIVERED" -> Quad("Confirm Delivery", "DELIVERED", false, false)
         "REFUND_ISSUED" -> Quad("Enter Refund Reference", "REFUND_ISSUED", false, true)
         "CLOSE_REPLACEMENT" -> Quad("Mark as Done", "CLOSED", false, false)
@@ -1620,7 +1931,9 @@ private fun ClaimActionDialog(
                         "Confirm that the refunded money has been received and mark this claim as Done?"
                     )
                     "REFUND_ISSUED" -> Text("Pay using the administrator's QR code, then enter your transfer reference or credit note number.")
-                    "DISPATCHED" -> Text("Enter the courier tracking reference for the dispatched replacement.")
+                    "DISPATCHED" -> Text(
+                        "Mark this replacement as dispatched? A unique tracking number and barcode will be generated automatically."
+                    )
                 }
 
                 if (needsRef) {
@@ -1637,7 +1950,6 @@ private fun ClaimActionDialog(
                         label = {
                             Text(
                                 when (action) {
-                                    "DISPATCHED" -> "Courier Tracking Reference *"
                                     "REFUND_ISSUED" -> "Credit Note / Bank Ref *"
                                     else -> "Reference *"
                                 }
@@ -2034,6 +2346,80 @@ private fun AdminResolutionDialog(
 }
 
 @Composable
+private fun ClaimTrackingBarcodeSection(trackingReference: String) {
+    val cleanRef = trackingReference.trim()
+    val barcodeBitmap = remember(cleanRef) {
+        BatchQrCodec.generateCode128Bitmap(cleanRef, widthPx = 900, heightPx = 220)
+    }
+    var showFullScreenBarcode by remember(cleanRef) { mutableStateOf(false) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Dispatch Tracking Barcode",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Navy
+        )
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color.White,
+            border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { mod ->
+                    if (barcodeBitmap != null) mod.clickable { showFullScreenBarcode = true } else mod
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                barcodeBitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Tracking barcode for $cleanRef, tap to enlarge",
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(84.dp)
+                    )
+                }
+                Text(
+                    text = cleanRef,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = Ink,
+                    textAlign = TextAlign.Center
+                )
+                if (barcodeBitmap != null) {
+                    Text(
+                        text = "Tap barcode to enlarge",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Navy
+                    )
+                }
+            }
+        }
+    }
+
+    if (showFullScreenBarcode && barcodeBitmap != null) {
+        FullScreenImageDialog(
+            title = "Tracking Barcode",
+            subtitle = cleanRef,
+            bitmap = barcodeBitmap,
+            lightBackground = true,
+            onDismiss = { showFullScreenBarcode = false }
+        )
+    }
+}
+
+@Composable
 private fun ClaimRefundQrSection(
     qrUrl: String,
     onLoadQrBitmap: suspend (String) -> Bitmap?
@@ -2042,6 +2428,7 @@ private fun ClaimRefundQrSection(
     val cacheKey = "qr:$trimmed"
     var loading by remember(trimmed) { mutableStateOf(false) }
     var loadFailed by remember(trimmed) { mutableStateOf(false) }
+    var showFullScreenQr by remember(trimmed) { mutableStateOf(false) }
 
     val bitmap by produceState<Bitmap?>(
         initialValue = ClaimEvidenceImageCache.get(cacheKey),
@@ -2087,7 +2474,11 @@ private fun ClaimRefundQrSection(
             shape = RoundedCornerShape(12.dp),
             color = Color(0xFFF8FAFC),
             border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { mod ->
+                    if (bitmap != null) mod.clickable { showFullScreenQr = true } else mod
+                }
         ) {
             when {
                 loading -> {
@@ -2106,15 +2497,28 @@ private fun ClaimRefundQrSection(
                 }
                 bitmap != null -> {
                     bitmap?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Administrator payment QR code",
-                            contentScale = ContentScale.Fit,
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(220.dp)
-                                .padding(12.dp)
-                        )
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Administrator payment QR code, tap to enlarge",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                            )
+                            Text(
+                                text = "Tap QR code to enlarge for scanning",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Navy
+                            )
+                        }
                     }
                 }
                 loadFailed -> {
@@ -2128,12 +2532,30 @@ private fun ClaimRefundQrSection(
             }
         }
     }
+
+    val currentBitmap = bitmap
+    if (showFullScreenQr && currentBitmap != null) {
+        FullScreenImageDialog(
+            title = "Payment QR Code",
+            subtitle = "Pinch to zoom or scan directly from screen",
+            bitmap = currentBitmap,
+            lightBackground = true,
+            onDismiss = { showFullScreenQr = false }
+        )
+    }
 }
 
 @Composable
-private fun ClaimEvidenceSection(evidenceUrl: String) {
+private fun ClaimEvidenceSection(
+    evidenceUrl: String,
+    evidenceNote: String?,
+    onLoadStorageBitmap: suspend (String) -> Bitmap?
+) {
     val context = LocalContext.current
     val trimmed = evidenceUrl.trim()
+    val cleanNote = evidenceNote?.trim().orEmpty()
+    val isPrivateStoragePath = trimmed.startsWith("claim-evidence/", ignoreCase = true) ||
+        trimmed.startsWith("claim-qr/", ignoreCase = true)
     val parsedUri = remember(trimmed) { runCatching { Uri.parse(trimmed) }.getOrNull() }
     val scheme = parsedUri?.scheme?.lowercase(Locale.US)
     val isSafeHttp = (scheme == "https" || scheme == "http") && !parsedUri?.host.isNullOrBlank()
@@ -2143,21 +2565,28 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
             parsedUri?.host.equals(supabaseHost, ignoreCase = true)
     }
 
-    // Only auto-preview trusted Supabase HTTPS images; external HTTPS links require opt-in tap (prevents SSRF)
+    // Auto-preview private claim storage photos and trusted Supabase HTTPS images; external HTTPS requires opt-in
     var userRequestedPreview by remember(trimmed) { mutableStateOf(false) }
-    val shouldLoadImage = isTrustedSupabaseHost || (scheme == "https" && userRequestedPreview)
+    val shouldLoadImage = trimmed.isNotBlank() &&
+        (isPrivateStoragePath || isTrustedSupabaseHost || (scheme == "https" && userRequestedPreview))
 
     var loadingPreview by remember(trimmed, shouldLoadImage) { mutableStateOf(false) }
     var previewFailed by remember(trimmed, shouldLoadImage) { mutableStateOf(false) }
     var openError by remember(trimmed) { mutableStateOf<String?>(null) }
+    var showFullScreenEvidence by remember(trimmed) { mutableStateOf(false) }
 
-    val bitmap by produceState<Bitmap?>(initialValue = ClaimEvidenceImageCache.get(trimmed), key1 = trimmed, key2 = shouldLoadImage) {
+    val cacheKey = if (isPrivateStoragePath) "ev:$trimmed" else trimmed
+    val bitmap by produceState<Bitmap?>(
+        initialValue = if (trimmed.isNotBlank()) ClaimEvidenceImageCache.get(cacheKey) else null,
+        key1 = trimmed,
+        key2 = shouldLoadImage
+    ) {
         if (!shouldLoadImage) {
-            value = ClaimEvidenceImageCache.get(trimmed)
+            value = if (trimmed.isNotBlank()) ClaimEvidenceImageCache.get(cacheKey) else null
             loadingPreview = false
             return@produceState
         }
-        val cached = ClaimEvidenceImageCache.get(trimmed)
+        val cached = ClaimEvidenceImageCache.get(cacheKey)
         if (cached != null) {
             value = cached
             loadingPreview = false
@@ -2165,11 +2594,18 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
         }
         loadingPreview = true
         previewFailed = false
-        val decoded = withContext(Dispatchers.IO) {
-            fetchBoundedImageBitmap(trimmed)
+        val decoded = runCatching {
+            if (isPrivateStoragePath) {
+                onLoadStorageBitmap(trimmed)
+            } else {
+                withContext(Dispatchers.IO) { fetchBoundedImageBitmap(trimmed) }
+            }
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            null
         }
         if (decoded != null) {
-            ClaimEvidenceImageCache.put(trimmed, decoded)
+            ClaimEvidenceImageCache.put(cacheKey, decoded)
             value = decoded
         } else {
             previewFailed = true
@@ -2182,7 +2618,8 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
         Text(
             text = "Evidence",
             fontSize = 13.sp,
-            color = Muted
+            fontWeight = FontWeight.SemiBold,
+            color = Navy
         )
 
         if (loadingPreview) {
@@ -2195,27 +2632,52 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
                     strokeWidth = 2.dp,
                     color = Navy
                 )
-                Text("Loading evidence preview…", fontSize = 12.sp, color = Muted)
+                Text("Loading evidence photo…", fontSize = 12.sp, color = Muted)
             }
         }
 
         bitmap?.let { img ->
-            Image(
-                bitmap = img.asImageBitmap(),
-                contentDescription = "Claim evidence photo",
-                contentScale = ContentScale.Crop,
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFFF8FAFC),
+                border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
+                    .clickable { showFullScreenEvidence = true }
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Image(
+                        bitmap = img.asImageBitmap(),
+                        contentDescription = "Claim evidence photo, tap to enlarge",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(190.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    )
+                    Text(
+                        text = "Tap photo to enlarge",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Navy
+                    )
+                }
+            }
         }
 
         if (previewFailed) {
             Text(
-                text = "Inline image preview unavailable. You can still open the link below.",
+                text = if (isPrivateStoragePath) {
+                    "Unable to load evidence photo. Pull to refresh and reopen the claim."
+                } else {
+                    "Inline image preview unavailable. You can still open the link below."
+                },
                 fontSize = 12.sp,
-                color = Muted
+                color = if (isPrivateStoragePath) Danger else Muted
             )
         }
 
@@ -2255,13 +2717,138 @@ private fun ClaimEvidenceSection(evidenceUrl: String) {
             openError?.let { err ->
                 Text(err, fontSize = 12.sp, color = Danger)
             }
-        } else {
+        } else if (trimmed.isNotBlank() && !isPrivateStoragePath) {
             Text(
                 text = trimmed,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 color = Navy
             )
+        }
+
+        if (cleanNote.isNotBlank()) {
+            DetailRow("Explanation", cleanNote)
+        }
+    }
+
+    val currentEvidenceBitmap = bitmap
+    if (showFullScreenEvidence && currentEvidenceBitmap != null) {
+        FullScreenImageDialog(
+            title = "Claim Evidence",
+            subtitle = cleanNote.takeIf { it.isNotBlank() } ?: "Pinch to zoom",
+            bitmap = currentEvidenceBitmap,
+            lightBackground = false,
+            onDismiss = { showFullScreenEvidence = false }
+        )
+    }
+}
+
+@Composable
+private fun FullScreenImageDialog(
+    title: String,
+    subtitle: String,
+    bitmap: Bitmap,
+    lightBackground: Boolean,
+    onDismiss: () -> Unit
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val bg = if (lightBackground) Color.White else Color(0xFF0F172A)
+        val fg = if (lightBackground) Navy else Color.White
+        val subFg = if (lightBackground) Muted else Color(0xFFCBD5E1)
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = bg
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = fg
+                        )
+                        Text(
+                            text = subtitle,
+                            fontSize = 12.sp,
+                            color = subFg,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (scale > 1.05f) {
+                        TextButton(
+                            onClick = {
+                                scale = 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        ) {
+                            Text("Reset", color = fg)
+                        }
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", fontWeight = FontWeight.SemiBold, color = fg)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (lightBackground) Color.White else Color.Black.copy(alpha = 0.3f))
+                        .pointerInput(bitmap) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val newScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = newScale
+                                if (newScale > 1f) {
+                                    val maxX = size.width * (newScale - 1f) / 2f
+                                    val maxY = size.height * (newScale - 1f) / 2f
+                                    offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                                    offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offsetX,
+                                translationY = offsetY
+                            )
+                    )
+                }
+            }
         }
     }
 }

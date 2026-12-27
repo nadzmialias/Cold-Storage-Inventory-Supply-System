@@ -29,7 +29,8 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.MultiFormatWriter
+import com.google.zxing.common.BitMatrix
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -40,32 +41,64 @@ object BatchQrCodec {
     fun generateQrBitmap(
         content: String,
         sizePx: Int = 512
+    ): Bitmap? = generateBarcodeBitmap(
+        content = content,
+        format = BarcodeFormat.QR_CODE,
+        widthPx = sizePx,
+        heightPx = sizePx,
+        margin = 1
+    )
+
+    fun generateCode128Bitmap(
+        content: String,
+        widthPx: Int = 840,
+        heightPx: Int = 220
+    ): Bitmap? = generateBarcodeBitmap(
+        content = content,
+        format = BarcodeFormat.CODE_128,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        margin = 8
+    )
+
+    private fun generateBarcodeBitmap(
+        content: String,
+        format: BarcodeFormat,
+        widthPx: Int,
+        heightPx: Int,
+        margin: Int
     ): Bitmap? {
-        if (content.isBlank() || sizePx <= 0) return null
+        if (content.isBlank() || widthPx <= 0 || heightPx <= 0) return null
         return try {
             val hints = mapOf(
-                EncodeHintType.MARGIN to 1,
+                EncodeHintType.MARGIN to margin,
                 EncodeHintType.CHARACTER_SET to "UTF-8"
             )
-            val bitMatrix = QRCodeWriter().encode(
+            val bitMatrix = MultiFormatWriter().encode(
                 content.trim(),
-                BarcodeFormat.QR_CODE,
-                sizePx,
-                sizePx,
+                format,
+                widthPx,
+                heightPx,
                 hints
             )
-            val pixels = IntArray(sizePx * sizePx)
-            for (y in 0 until sizePx) {
-                val offset = y * sizePx
-                for (x in 0 until sizePx) {
-                    pixels[offset + x] = if (bitMatrix[x, y]) Color.BLACK else Color.WHITE
-                }
-            }
-            createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
-                setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
-            }
+            bitMatrixToBitmap(bitMatrix)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun bitMatrixToBitmap(bitMatrix: BitMatrix): Bitmap {
+        val width = bitMatrix.width
+        val height = bitMatrix.height
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val offset = y * width
+            for (x in 0 until width) {
+                pixels[offset + x] = if (bitMatrix[x, y]) Color.BLACK else Color.WHITE
+            }
+        }
+        return createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }
 

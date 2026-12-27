@@ -42,7 +42,6 @@ fun SupplierScreen(
     var page by rememberSaveable { mutableStateOf(SupplierPage.List) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
-    var deleteDialog by rememberSaveable { mutableStateOf(false) }
     var toggleDialog by rememberSaveable { mutableStateOf(false) }
     var noticeTitle by rememberSaveable { mutableStateOf<String?>(null) }
     var noticeMessage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -55,7 +54,6 @@ fun SupplierScreen(
     LaunchedEffect(page, isAdmin) {
         if (!isAdmin && (page == SupplierPage.Add || page == SupplierPage.Edit)) {
             page = SupplierPage.List
-            deleteDialog = false
             toggleDialog = false
         }
     }
@@ -68,7 +66,6 @@ fun SupplierScreen(
         ) {
             page = SupplierPage.List
             selectedId = null
-            deleteDialog = false
             toggleDialog = false
         }
     }
@@ -90,17 +87,11 @@ fun SupplierScreen(
                 toggleDialog = false
                 viewModel.consumeEvent()
             }
-            SupplierEvent.Deleted -> {
-                deleteDialog = false
-                selectedId = null
-                page = SupplierPage.List
-                viewModel.consumeEvent()
-            }
             null -> Unit
         }
     }
 
-    val isBusy = uiState.isSaving || uiState.isDeleting || uiState.isToggling
+    val isBusy = uiState.isSaving || uiState.isToggling
 
     val goBack: () -> Unit = {
         if (!isBusy) {
@@ -189,12 +180,6 @@ fun SupplierScreen(
                                     viewModel.clearToggleError()
                                     toggleDialog = true
                                 }
-                            },
-                            delete = {
-                                if (isAdmin) {
-                                    viewModel.clearDeleteError()
-                                    deleteDialog = true
-                                }
                             }
                         )
                     }
@@ -240,77 +225,12 @@ fun SupplierScreen(
                                     email = email,
                                     address = address
                                 )
-                            },
-                            delete = {
-                                viewModel.clearDeleteError()
-                                deleteDialog = true
                             }
                         )
                     }
                 }
             }
         }
-    }
-
-    if (deleteDialog && isAdmin && selected != null) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!uiState.isDeleting) {
-                    deleteDialog = false
-                    viewModel.clearDeleteError()
-                }
-            },
-            containerColor = White,
-            title = { Text("Delete Supplier", color = Ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Are you sure you want to permanently delete \"${selected.name}\"? Any linked supplier portal account will also be removed.",
-                        color = Muted
-                    )
-                    if (!uiState.deleteError.isNullOrBlank()) {
-                        Text(
-                            text = uiState.deleteError.orEmpty(),
-                            color = Red,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !uiState.isDeleting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Red,
-                        contentColor = White
-                    ),
-                    onClick = { viewModel.deleteSupplier(selected.id) }
-                ) {
-                    if (uiState.isDeleting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = White
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Deleting…")
-                    } else {
-                        Text("Delete")
-                    }
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    enabled = !uiState.isDeleting,
-                    onClick = {
-                        deleteDialog = false
-                        viewModel.clearDeleteError()
-                    }
-                ) {
-                    Text("Cancel")
-                }
-            }
-        )
     }
 
     if (toggleDialog && isAdmin && selected != null) {

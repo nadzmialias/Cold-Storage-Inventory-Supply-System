@@ -256,13 +256,26 @@ class ClaimViewModel(
         claimType: String,
         reasonCat: String,
         reasonDesc: String,
-        evidenceUrl: String?,
+        existingEvidenceUrl: String?,
+        evidenceUri: Uri?,
+        resolver: ContentResolver?,
+        evidenceNote: String?,
         priority: String
     ) {
         if (_uiState.value.isSubmitting) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, formError = null) }
+            var uploadedEvidencePath: String? = null
             try {
+                val finalEvidence = when {
+                    evidenceUri != null && resolver != null -> {
+                        repo.uploadEvidenceImage(resolver, evidenceUri).also {
+                            uploadedEvidencePath = it
+                        }
+                    }
+                    else -> existingEvidenceUrl?.takeIf { it.isNotBlank() }
+                }
+
                 val savedId = repo.save(
                     claimId = claimId,
                     productId = productId,
@@ -272,7 +285,8 @@ class ClaimViewModel(
                     claimType = claimType,
                     reasonCategory = reasonCat,
                     reasonDescription = reasonDesc,
-                    evidenceUrl = evidenceUrl,
+                    evidenceUrl = finalEvidence,
+                    evidenceNote = evidenceNote?.trim()?.takeIf { it.isNotBlank() },
                     priority = priority
                 )
                 val isNew = claimId == null
@@ -288,14 +302,26 @@ class ClaimViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                repo.deleteQrImageQuietly(uploadedEvidencePath)
                 Log.e("ClaimSave", "Failed to save claim", e)
+                val msg = e.message.orEmpty()
+                val detailedError = when {
+                    msg.contains("row-level security", ignoreCase = true) ||
+                        msg.contains("403", ignoreCase = true) ||
+                        msg.contains("Unauthorized", ignoreCase = true) ->
+                        "Permission denied while uploading the evidence photo. Ensure the claim-evidence storage policy migration is applied."
+                    msg.contains("p_evidence_note", ignoreCase = true) ||
+                        msg.contains("supplier_claim_save", ignoreCase = true) ->
+                        "Unable to save claim evidence. Ensure the latest claim evidence migration is applied."
+                    else -> friendlyError(
+                        e,
+                        "Unable to save claim. Check your details and try again."
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
-                        formError = friendlyError(
-                            e,
-                            "Unable to save claim. Check your details and try again."
-                        )
+                        formError = detailedError
                     )
                 }
             }
@@ -322,15 +348,23 @@ class ClaimViewModel(
                 )
                 val friendlyStatus = newStatus.replace('_', ' ').lowercase()
                     .replaceFirstChar { it.uppercase() }
+                val message = if (newStatus == "DISPATCHED") {
+                    "Replacement dispatched. Tracking barcode generated."
+                } else {
+                    "Claim updated to $friendlyStatus."
+                }
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
                         actionError = null,
-                        message = "Claim updated to $friendlyStatus.",
+                        message = message,
                         event = ClaimEvent.ClaimTransitioned(newStatus)
                     )
                 }
                 load()
+                if (newStatus == "DISPATCHED") {
+                    loadClaimDetail(claimId)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
