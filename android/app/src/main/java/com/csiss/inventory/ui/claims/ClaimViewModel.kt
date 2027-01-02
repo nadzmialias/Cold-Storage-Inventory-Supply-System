@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.ClaimHistory
 import com.csiss.inventory.data.ClaimOptions
 import com.csiss.inventory.data.ClaimRepository
+import com.csiss.inventory.data.PickedRefundReceiptInfo
 import com.csiss.inventory.data.SupabaseClientProvider
 import com.csiss.inventory.data.SupplierClaim
 import com.csiss.inventory.data.friendlySupabaseError
@@ -333,49 +334,126 @@ class ClaimViewModel(
         newStatus: String,
         note: String? = null,
         reference: String? = null,
-        receiptId: Long? = null
+        receiptId: Long? = null,
+        refundReceiptUri: Uri? = null,
+        resolver: ContentResolver? = null
     ) {
         if (_uiState.value.isSubmitting) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, actionError = null) }
+            var uploadedReceiptPath: String? = null
             try {
+                val receiptPath = if (newStatus == "REFUND_ISSUED" && refundReceiptUri != null && resolver != null) {
+                    repo.uploadRefundReceipt(resolver, refundReceiptUri, claimId).also {
+                        uploadedReceiptPath = it
+                    }
+                } else {
+                    null
+                }
                 repo.transition(
                     claimId = claimId,
                     newStatus = newStatus,
                     note = note,
                     reference = reference,
-                    receiptId = receiptId
+                    receiptId = receiptId,
+                    refundReceiptUrl = receiptPath
                 )
                 val friendlyStatus = newStatus.replace('_', ' ').lowercase()
                     .replaceFirstChar { it.uppercase() }
-                val message = if (newStatus == "DISPATCHED") {
-                    "Replacement dispatched. Tracking barcode generated."
-                } else {
-                    "Claim updated to $friendlyStatus."
-                }
-                _uiState.update {
-                    it.copy(
-                        isSubmitting = false,
-                        actionError = null,
-                        message = message,
-                        event = ClaimEvent.ClaimTransitioned(newStatus)
-                    )
-                }
-                load()
                 if (newStatus == "DISPATCHED") {
-                    loadClaimDetail(claimId)
+                    loadJob?.cancel()
+                    detailJob?.cancel()
+                    val (refreshedClaims, refreshedHistory) = coroutineScope {
+                        val claimsDeferred = async {
+                            try {
+                                repo.claims()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("ClaimLoad", "Failed to refresh claims after dispatch", e)
+                                null
+                            }
+                        }
+                        val historyDeferred = async {
+                            try {
+                                repo.history(claimId)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w("ClaimDetail", "Failed to refresh history after dispatch", e)
+                                null
+                            }
+                        }
+                        claimsDeferred.await() to historyDeferred.await()
+                    }
+                    _uiState.update { state ->
+                        val updatedDetail = if (refreshedHistory != null && state.detail.claimId == claimId) {
+                            state.detail.copy(
+                                history = refreshedHistory,
+                                isLoading = false,
+                                error = null
+                            )
+                        } else {
+                            state.detail
+                        }
+                        state.copy(
+                            claims = refreshedClaims ?: state.claims,
+                            hasLoaded = if (refreshedClaims != null) true else state.hasLoaded,
+                            isLoading = false,
+                            loadError = if (refreshedClaims != null) null else state.loadError,
+                            detail = updatedDetail,
+                            isSubmitting = false,
+                            actionError = null,
+                            message = "Replacement dispatched. Tracking barcode generated.",
+                            event = ClaimEvent.ClaimTransitioned(newStatus)
+                        )
+                    }
+                    if (refreshedClaims == null) {
+                        load()
+                    }
+                    if (refreshedHistory == null) {
+                        loadClaimDetail(claimId)
+                    }
+                } else {
+                    val msg = if (newStatus == "REFUND_ISSUED" && uploadedReceiptPath != null) {
+                        "Refund receipt uploaded and marked as Refund Issued."
+                    } else {
+                        "Claim updated to $friendlyStatus."
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            actionError = null,
+                            message = msg,
+                            event = ClaimEvent.ClaimTransitioned(newStatus)
+                        )
+                    }
+                    load()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                repo.deleteQrImageQuietly(uploadedReceiptPath)
                 Log.e("ClaimTransition", "Failed to transition claim $claimId -> $newStatus", e)
+                val rawMsg = e.message.orEmpty()
+                val detailedError = when {
+                    uploadedReceiptPath != null && (
+                        rawMsg.contains("row-level security", ignoreCase = true) ||
+                            rawMsg.contains("403", ignoreCase = true) ||
+                            rawMsg.contains("Unauthorized", ignoreCase = true)
+                        ) ->
+                        "Permission denied while uploading the refund receipt. Ensure the claim refund receipt migration is applied."
+                    rawMsg.contains("p_refund_receipt_url", ignoreCase = true) ->
+                        "Unable to save refund receipt. Ensure the latest claim refund receipt migration is applied."
+                    else -> friendlyError(
+                        e,
+                        "Unable to update claim status. Please try again."
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
-                        actionError = friendlyError(
-                            e,
-                            "Unable to update claim status. Please try again."
-                        )
+                        actionError = detailedError
                     )
                 }
             }
@@ -460,8 +538,14 @@ class ClaimViewModel(
     suspend fun downloadQrBitmap(path: String): Bitmap? =
         repo.downloadQrBitmap(path)
 
+    suspend fun downloadStorageBytes(path: String): ByteArray =
+        repo.downloadStorageBytes(path)
+
     suspend fun decodeQrBitmapFromUri(resolver: ContentResolver, uri: Uri): Bitmap? =
         repo.decodeQrBitmapFromUri(resolver, uri)
+
+    suspend fun inspectPickedRefundReceipt(resolver: ContentResolver, uri: Uri): PickedRefundReceiptInfo =
+        repo.inspectPickedRefundReceipt(resolver, uri)
 
     fun clearFormError() {
         _uiState.update { it.copy(formError = null) }

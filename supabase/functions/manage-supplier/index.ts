@@ -98,21 +98,37 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Keep Supabase Auth email in sync when updating a linked supplier's email.
+      const fullName = contactPerson.length > 0 ? contactPerson : supplierName;
+
+      // Keep Supabase Auth email and metadata in sync across all linked supplier portal accounts.
       const currentEmail = (existing.email ?? "").trim().toLowerCase();
-      if (email !== currentEmail && typeof existing.user_id === "string" && existing.user_id) {
+      const emailChanged = email !== currentEmail;
+      for (const uid of linkedUserIds) {
+        const authPatch: {
+          email?: string;
+          email_confirm?: boolean;
+          user_metadata: { full_name: string };
+        } = {
+          user_metadata: { full_name: fullName },
+        };
+        if (emailChanged) {
+          authPatch.email = email;
+          authPatch.email_confirm = true;
+        }
         const { error: authUpdateErr } = await admin.auth.admin.updateUserById(
-          existing.user_id,
-          { email, email_confirm: true }
+          uid,
+          authPatch
         );
         if (authUpdateErr) {
-          console.error("Failed to sync supplier auth email:", authUpdateErr);
+          console.error("Failed to sync supplier auth account:", authUpdateErr);
           return jsonResponse(
             {
               code: "EMAIL_SYNC_FAILED",
-              message: "Could not update supplier login email. This email may already be in use.",
+              message: emailChanged
+                ? "Could not update supplier login email. This email may already be in use."
+                : "Could not sync supplier portal account details.",
             },
-            409
+            emailChanged ? 409 : 500
           );
         }
       }
@@ -133,6 +149,17 @@ Deno.serve(async (req: Request) => {
       if (updateErr || !updated) {
         console.error("public.suppliers update failed:", updateErr);
         return jsonResponse({ code: "UPDATE_FAILED", message: "Failed to update supplier." }, 500);
+      }
+
+      if (linkedUserIds.size > 0) {
+        const { error: userUpdateErr } = await admin
+          .from("users")
+          .update({ full_name: fullName })
+          .in("user_id", Array.from(linkedUserIds))
+          .eq("role", "SUPPLIER");
+        if (userUpdateErr) {
+          console.error("Failed to sync public.users.full_name:", userUpdateErr);
+        }
       }
 
       return jsonResponse({ success: true, supplier: updated, message: "Supplier updated." }, 200);

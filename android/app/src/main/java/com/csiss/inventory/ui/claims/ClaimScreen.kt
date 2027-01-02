@@ -3,8 +3,11 @@ package com.csiss.inventory.ui.claims
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import androidx.core.content.FileProvider
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.csiss.inventory.BuildConfig
 import com.csiss.inventory.data.ClaimHistory
 import com.csiss.inventory.data.ClaimOptions
+import com.csiss.inventory.data.PickedRefundReceiptInfo
 import com.csiss.inventory.data.SupplierClaim
 import com.csiss.inventory.ui.components.CsissLightRefreshIndicator
 import com.csiss.inventory.ui.components.SummaryStat
@@ -63,6 +67,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.math.BigDecimal
 import java.net.HttpURLConnection
 import java.net.URL
@@ -165,6 +170,9 @@ fun ClaimScreen(
     var qrPickError by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedEvidenceUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var evidencePickError by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedRefundReceiptUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var refundReceiptPickError by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheetBannerMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     val qrPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -206,6 +214,26 @@ fun ClaimScreen(
         }
     }
 
+    val refundReceiptPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedRefundReceiptUriString = uri.toString()
+            refundReceiptPickError = null
+            vm.clearActionError()
+        }
+    }
+
+    val refundReceiptDocPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pickedRefundReceiptUriString = uri.toString()
+            refundReceiptPickError = null
+            vm.clearActionError()
+        }
+    }
+
     val selectedClaim = remember(uiState.claims, selectedClaimId) {
         selectedClaimId?.let { id -> uiState.claims.firstOrNull { it.id == id } }
     }
@@ -229,6 +257,9 @@ fun ClaimScreen(
             resolutionDialogInitialOption = null
             pickedQrUriString = null
             qrPickError = null
+            pickedRefundReceiptUriString = null
+            refundReceiptPickError = null
+            sheetBannerMessage = null
             selectedClaimId = null
             vm.clearDetail()
         }
@@ -249,7 +280,13 @@ fun ClaimScreen(
                 resolutionDialogInitialOption = null
                 pickedQrUriString = null
                 qrPickError = null
-                if (ev.newStatus != "DISPATCHED") {
+                pickedRefundReceiptUriString = null
+                refundReceiptPickError = null
+                if (ev.newStatus == "DISPATCHED" && showDetail) {
+                    sheetBannerMessage = uiState.message ?: "Replacement dispatched. Tracking barcode generated."
+                    vm.clearMessage()
+                } else {
+                    sheetBannerMessage = null
                     showDetail = false
                     selectedClaimId = null
                     vm.clearDetail()
@@ -261,8 +298,9 @@ fun ClaimScreen(
     }
 
     val snackState = remember { SnackbarHostState() }
-    LaunchedEffect(uiState.message) {
-        uiState.message?.let { msg ->
+    LaunchedEffect(uiState.message, showDetail) {
+        val msg = uiState.message
+        if (msg != null && !showDetail) {
             snackState.showSnackbar(msg)
             vm.clearMessage()
         }
@@ -469,6 +507,7 @@ fun ClaimScreen(
                         showSupplier = !supplierMode,
                         onClick = {
                             selectedClaimId = claim.id
+                            sheetBannerMessage = null
                             showDetail = true
                             vm.loadClaimDetail(claim.id)
                         }
@@ -518,19 +557,27 @@ fun ClaimScreen(
             isStaffOrAdmin = uiState.isStaffOrAdmin,
             isSupplier = supplierMode,
             canEditOrCancel = uiState.canEditOrCancel(selectedClaim),
+            actionsEnabled = !uiState.isSubmitting && !uiState.isLoading,
+            bannerMessage = sheetBannerMessage,
+            onDismissBanner = { sheetBannerMessage = null },
             onEdit = { target ->
                 editClaimId = target.id
                 pickedEvidenceUriString = null
                 evidencePickError = null
+                sheetBannerMessage = null
                 vm.clearFormError()
                 showDetail = false
                 showForm = true
             },
             onDismiss = {
+                sheetBannerMessage = null
                 showDetail = false
                 vm.clearDetail()
             },
             onAction = { action ->
+                sheetBannerMessage = null
+                pickedRefundReceiptUriString = null
+                refundReceiptPickError = null
                 vm.clearActionError()
                 showActionDialog = action
             },
@@ -540,7 +587,8 @@ fun ClaimScreen(
                 qrPickError = null
                 resolutionDialogInitialOption = initialOption
             },
-            onLoadQrBitmap = { path -> vm.downloadQrBitmap(path) }
+            onLoadQrBitmap = { path -> vm.downloadQrBitmap(path) },
+            onLoadStorageBytes = { path -> vm.downloadStorageBytes(path) }
         )
     }
 
@@ -613,25 +661,65 @@ fun ClaimScreen(
 
     val activeAction = showActionDialog
     if (activeAction != null && selectedClaim != null) {
+        val context = LocalContext.current
         ClaimActionDialog(
             action = activeAction,
             claim = selectedClaim,
+            pickedRefundReceiptUriString = pickedRefundReceiptUriString,
+            refundReceiptPickError = refundReceiptPickError,
             isSubmitting = uiState.isSubmitting,
             serverError = uiState.actionError,
             onClearServerError = { vm.clearActionError() },
+            onPickRefundReceiptPhoto = {
+                refundReceiptPickError = null
+                vm.clearActionError()
+                refundReceiptPickError = launchGalleryOrFilePicker(
+                    context = context,
+                    launchPhotoPicker = {
+                        refundReceiptPhotoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    launchFilePicker = {
+                        refundReceiptDocPicker.launch(arrayOf("image/*", "application/pdf"))
+                    }
+                )
+            },
+            onPickRefundReceiptFile = {
+                refundReceiptPickError = null
+                vm.clearActionError()
+                val launched = runCatching {
+                    refundReceiptDocPicker.launch(arrayOf("application/pdf", "image/*"))
+                }.isSuccess
+                if (!launched) {
+                    refundReceiptPickError = "No file browser app is available on this device."
+                }
+            },
+            onClearRefundReceipt = {
+                pickedRefundReceiptUriString = null
+                refundReceiptPickError = null
+                vm.clearActionError()
+            },
+            onInspectRefundReceipt = { uri ->
+                vm.inspectPickedRefundReceipt(context.contentResolver, uri)
+            },
             onDismiss = {
                 if (!uiState.isSubmitting) {
                     showActionDialog = null
+                    pickedRefundReceiptUriString = null
+                    refundReceiptPickError = null
                     vm.clearActionError()
                 }
             },
-            onConfirm = { status, note, ref, receiptId ->
+            onConfirm = { status, note, ref, receiptId, receiptUri ->
                 vm.transition(
                     claimId = selectedClaim.id,
                     newStatus = status,
                     note = note,
                     reference = ref,
-                    receiptId = receiptId
+                    receiptId = receiptId,
+                    refundReceiptUri = receiptUri,
+                    resolver = if (receiptUri != null) context.contentResolver else null
                 )
             }
         )
@@ -836,11 +924,15 @@ private fun ClaimDetailSheet(
     isStaffOrAdmin: Boolean,
     isSupplier: Boolean,
     canEditOrCancel: Boolean,
+    actionsEnabled: Boolean,
+    bannerMessage: String?,
+    onDismissBanner: () -> Unit,
     onEdit: (SupplierClaim) -> Unit,
     onDismiss: () -> Unit,
     onAction: (String) -> Unit,
     onSelectResolution: (String) -> Unit,
-    onLoadQrBitmap: suspend (String) -> Bitmap?
+    onLoadQrBitmap: suspend (String) -> Bitmap?,
+    onLoadStorageBytes: suspend (String) -> ByteArray
 ) {
     val product = options?.products?.firstOrNull { it.id == claim.productId }
     val productName = product?.let { p ->
@@ -892,6 +984,33 @@ private fun ClaimDetailSheet(
                 }
                 Spacer(Modifier.width(8.dp))
                 StatusBadge(claim.status)
+            }
+
+            if (!bannerMessage.isNullOrBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFE6F6EE),
+                    border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = bannerMessage,
+                            color = Color(0xFF135E3D),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onDismissBanner) {
+                            Text("Dismiss", color = Color(0xFF135E3D), fontSize = 12.sp)
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(12.dp))
@@ -946,6 +1065,15 @@ private fun ClaimDetailSheet(
                 )
             }
 
+            claim.refundReceiptUrl?.takeIf { it.isNotBlank() }?.let { receiptUrl ->
+                Spacer(Modifier.height(10.dp))
+                ClaimRefundReceiptSection(
+                    receiptUrl = receiptUrl,
+                    onLoadStorageBitmap = onLoadQrBitmap,
+                    onLoadStorageBytes = onLoadStorageBytes
+                )
+            }
+
             if (!claim.evidenceUrl.isNullOrBlank() || !claim.evidenceNote.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
                 ClaimEvidenceSection(
@@ -965,6 +1093,7 @@ private fun ClaimDetailSheet(
                 isStaffOrAdmin = isStaffOrAdmin,
                 isSupplier = isSupplier,
                 canEditOrCancel = canEditOrCancel,
+                enabled = actionsEnabled,
                 onEdit = { onEdit(claim) },
                 onAction = onAction,
                 onSelectResolution = onSelectResolution
@@ -1025,6 +1154,7 @@ private fun ActionButtons(
     isStaffOrAdmin: Boolean,
     isSupplier: Boolean,
     canEditOrCancel: Boolean,
+    enabled: Boolean,
     onEdit: () -> Unit,
     onAction: (String) -> Unit,
     onSelectResolution: (String) -> Unit
@@ -1035,6 +1165,7 @@ private fun ActionButtons(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (canEditOrCancel) {
             OutlinedButton(
+                enabled = enabled,
                 onClick = onEdit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1043,6 +1174,7 @@ private fun ActionButtons(
                 Text("Edit Claim")
             }
             OutlinedButton(
+                enabled = enabled,
                 onClick = { onAction("CANCEL") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1061,6 +1193,7 @@ private fun ActionButtons(
 
         if (isSupplier && status == "PENDING") {
             Button(
+                enabled = enabled,
                 onClick = { onAction("APPROVE") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1070,6 +1203,7 @@ private fun ActionButtons(
                 Text("Approve Claim")
             }
             OutlinedButton(
+                enabled = enabled,
                 onClick = { onAction("REJECT") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1090,6 +1224,7 @@ private fun ActionButtons(
                         color = Navy
                     )
                     Button(
+                        enabled = enabled,
                         onClick = { onSelectResolution("REPLACEMENT") },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1099,6 +1234,7 @@ private fun ActionButtons(
                         Text("Receive New Supply")
                     }
                     Button(
+                        enabled = enabled,
                         onClick = { onSelectResolution("REFUND") },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1139,6 +1275,7 @@ private fun ActionButtons(
             } else {
                 if (isSupplier) {
                     Button(
+                        enabled = enabled,
                         onClick = { onAction("PROCESSING") },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1150,6 +1287,7 @@ private fun ActionButtons(
                 }
                 if (isAdmin) {
                     OutlinedButton(
+                        enabled = enabled,
                         onClick = { onSelectResolution(claim.claimType) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1164,6 +1302,7 @@ private fun ActionButtons(
         if (isSupplier && status == "PROCESSING") {
             if (claim.claimType == "REPLACEMENT") {
                 Button(
+                    enabled = enabled,
                     onClick = { onAction("DISPATCHED") },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1174,19 +1313,21 @@ private fun ActionButtons(
                 }
             } else {
                 Button(
+                    enabled = enabled,
                     onClick = { onAction("REFUND_ISSUED") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Success)
                 ) {
-                    Text("Issue Refund")
+                    Text("Upload Receipt & Issue Refund")
                 }
             }
         }
 
         if (isSupplier && status == "DISPATCHED") {
             Button(
+                enabled = enabled,
                 onClick = { onAction("DELIVERED") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1199,6 +1340,7 @@ private fun ActionButtons(
 
         if (isStaffOrAdmin && status == "DELIVERED" && claim.claimType == "REPLACEMENT") {
             Button(
+                enabled = enabled,
                 onClick = { onAction("CLOSE_REPLACEMENT") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1211,6 +1353,7 @@ private fun ActionButtons(
 
         if (isStaffOrAdmin && status == "REFUND_ISSUED" && claim.claimType == "REFUND") {
             Button(
+                enabled = enabled,
                 onClick = { onAction("CLOSE_REFUND") },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1860,16 +2003,50 @@ private fun ClaimFormDialog(
 private fun ClaimActionDialog(
     action: String,
     claim: SupplierClaim,
+    pickedRefundReceiptUriString: String? = null,
+    refundReceiptPickError: String? = null,
     isSubmitting: Boolean,
     serverError: String?,
     onClearServerError: () -> Unit,
+    onPickRefundReceiptPhoto: () -> Unit = {},
+    onPickRefundReceiptFile: () -> Unit = {},
+    onClearRefundReceipt: () -> Unit = {},
+    onInspectRefundReceipt: suspend (Uri) -> PickedRefundReceiptInfo? = { null },
     onDismiss: () -> Unit,
-    onConfirm: (status: String, note: String?, reference: String?, receiptId: Long?) -> Unit
+    onConfirm: (status: String, note: String?, reference: String?, receiptId: Long?, refundReceiptUri: Uri?) -> Unit
 ) {
     val stateKey = "${action}_${claim.id}"
     var note by rememberSaveable(stateKey) { mutableStateOf("") }
     var reference by rememberSaveable(stateKey) { mutableStateOf("") }
     var attemptedConfirm by rememberSaveable(stateKey) { mutableStateOf(false) }
+
+    val isRefundIssue = action == "REFUND_ISSUED"
+    val pickedReceiptUri = remember(pickedRefundReceiptUriString) {
+        pickedRefundReceiptUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+    }
+    var inspectingReceipt by remember(pickedReceiptUri) { mutableStateOf(false) }
+    var inspectReceiptError by remember(pickedReceiptUri) { mutableStateOf<String?>(null) }
+    val pickedReceiptInfo by produceState<PickedRefundReceiptInfo?>(
+        initialValue = null,
+        key1 = pickedReceiptUri,
+        key2 = isRefundIssue
+    ) {
+        if (!isRefundIssue || pickedReceiptUri == null) {
+            inspectingReceipt = false
+            inspectReceiptError = null
+            value = null
+            return@produceState
+        }
+        inspectingReceipt = true
+        inspectReceiptError = null
+        value = runCatching { onInspectRefundReceipt(pickedReceiptUri) }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            inspectReceiptError = e.message?.takeIf { it.isNotBlank() }
+                ?: "Unable to read the selected receipt file."
+            null
+        }
+        inspectingReceipt = false
+    }
 
     val (title, targetStatus, needsNote, needsRef) = when (action) {
         "APPROVE" -> Quad("Confirm Claim Acceptance", "APPROVED", false, false)
@@ -1878,10 +2055,23 @@ private fun ClaimActionDialog(
         "PROCESSING" -> Quad("Mark as Processing", "PROCESSING", false, false)
         "DISPATCHED" -> Quad("Confirm Dispatch", "DISPATCHED", false, false)
         "DELIVERED" -> Quad("Confirm Delivery", "DELIVERED", false, false)
-        "REFUND_ISSUED" -> Quad("Enter Refund Reference", "REFUND_ISSUED", false, true)
+        "REFUND_ISSUED" -> Quad("Upload Refund Receipt", "REFUND_ISSUED", false, false)
         "CLOSE_REPLACEMENT" -> Quad("Mark as Done", "CLOSED", false, false)
         "CLOSE_REFUND" -> Quad("Mark as Done", "CLOSED", false, false)
         else -> Quad(action, action, false, false)
+    }
+
+    val hasValidReceipt = pickedReceiptUri != null &&
+        pickedReceiptInfo != null &&
+        refundReceiptPickError.isNullOrBlank() &&
+        inspectReceiptError.isNullOrBlank()
+    val receiptError = when {
+        !isRefundIssue -> null
+        !refundReceiptPickError.isNullOrBlank() -> refundReceiptPickError
+        !inspectReceiptError.isNullOrBlank() -> inspectReceiptError
+        attemptedConfirm && !hasValidReceipt ->
+            "Please upload a payment receipt (PDF or picture) to proceed."
+        else -> null
     }
 
     val noteError = if (attemptedConfirm && needsNote && note.isBlank()) {
@@ -1930,13 +2120,168 @@ private fun ClaimActionDialog(
                     "CLOSE_REFUND" -> Text(
                         "Confirm that the refunded money has been received and mark this claim as Done?"
                     )
-                    "REFUND_ISSUED" -> Text("Pay using the administrator's QR code, then enter your transfer reference or credit note number.")
+                    "REFUND_ISSUED" -> Text(
+                        "Pay using the administrator's QR code, upload the transfer receipt (PDF or picture), then proceed."
+                    )
                     "DISPATCHED" -> Text(
                         "Mark this replacement as dispatched? A unique tracking number and barcode will be generated automatically."
                     )
                 }
 
-                if (needsRef) {
+                if (isRefundIssue) {
+                    Text(
+                        text = "Payment Receipt (PDF or Picture) *",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Navy
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF8FAFC),
+                        border = BorderStroke(
+                            1.dp,
+                            if (receiptError != null) Danger else Color(0xFFD8E0EB)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                inspectingReceipt -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Navy
+                                        )
+                                        Text("Reading receipt file…", fontSize = 12.sp, color = Muted)
+                                    }
+                                }
+                                pickedReceiptInfo?.isPdf == true -> {
+                                    val info = pickedReceiptInfo
+                                    if (info != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color(0xFFFEE2E2)
+                                            ) {
+                                                Text(
+                                                    text = "PDF",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Danger,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                                )
+                                            }
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = info.displayName,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Navy,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${formatReceiptSize(info.sizeBytes)} · PDF ready to upload",
+                                                    fontSize = 11.sp,
+                                                    color = Success
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                pickedReceiptInfo?.previewBitmap != null -> {
+                                    val info = pickedReceiptInfo
+                                    val preview = info?.previewBitmap
+                                    if (info != null && preview != null) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Image(
+                                                bitmap = preview.asImageBitmap(),
+                                                contentDescription = "Selected refund receipt preview",
+                                                contentScale = ContentScale.Fit,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(150.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                            )
+                                            Text(
+                                                text = "${info.displayName} (${formatReceiptSize(info.sizeBytes)})",
+                                                fontSize = 11.sp,
+                                                color = Muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                else -> {
+                                    Text(
+                                        text = "No receipt selected yet. Upload a transfer receipt PDF or picture.",
+                                        fontSize = 12.sp,
+                                        color = Muted,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            enabled = !isSubmitting,
+                            onClick = onPickRefundReceiptPhoto,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("Picture", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            enabled = !isSubmitting,
+                            onClick = onPickRefundReceiptFile,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("PDF / File", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    if (pickedReceiptUri != null) {
+                        TextButton(
+                            enabled = !isSubmitting,
+                            onClick = onClearRefundReceipt,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Remove Selected Receipt", color = Danger)
+                        }
+                    }
+
+                    receiptError?.let { err ->
+                        Text(err, fontSize = 12.sp, color = Danger)
+                    }
+                }
+
+                if (needsRef || isRefundIssue) {
                     OutlinedTextField(
                         value = reference,
                         onValueChange = {
@@ -1949,8 +2294,8 @@ private fun ClaimActionDialog(
                         singleLine = true,
                         label = {
                             Text(
-                                when (action) {
-                                    "REFUND_ISSUED" -> "Credit Note / Bank Ref *"
+                                when {
+                                    isRefundIssue -> "Credit Note / Bank Ref (optional)"
                                     else -> "Reference *"
                                 }
                             )
@@ -1986,7 +2331,7 @@ private fun ClaimActionDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && !(isRefundIssue && inspectingReceipt),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (isDestructive) Danger else Navy
                 ),
@@ -1995,11 +2340,13 @@ private fun ClaimActionDialog(
                     attemptedConfirm = true
                     if (needsNote && note.isBlank()) return@Button
                     if (needsRef && reference.isBlank()) return@Button
+                    if (isRefundIssue && !hasValidReceipt) return@Button
                     onConfirm(
                         targetStatus,
                         note.trim().takeIf { it.isNotBlank() },
                         reference.trim().takeIf { it.isNotBlank() },
-                        null
+                        null,
+                        if (isRefundIssue) pickedReceiptUri else null
                     )
                 }
             ) {
@@ -2010,9 +2357,9 @@ private fun ClaimActionDialog(
                         color = Color.White
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Updating…")
+                    Text(if (isRefundIssue) "Uploading…" else "Updating…")
                 } else {
-                    Text("Confirm")
+                    Text(if (isRefundIssue) "Upload & Proceed" else "Confirm")
                 }
             }
         },
@@ -2542,6 +2889,428 @@ private fun ClaimRefundQrSection(
             lightBackground = true,
             onDismiss = { showFullScreenQr = false }
         )
+    }
+}
+
+private data class RenderedClaimPdf(
+    val file: File,
+    val pageCount: Int,
+    val pages: List<Bitmap>
+)
+
+private fun formatReceiptSize(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    bytes >= 1024 -> "${(bytes + 512) / 1024} KB"
+    else -> "$bytes B"
+}
+
+private fun cacheAndRenderClaimPdf(
+    context: android.content.Context,
+    storagePath: String,
+    pdfBytes: ByteArray
+): RenderedClaimPdf {
+    val dir = File(context.cacheDir, "claim_receipts").apply { mkdirs() }
+    val safeName = storagePath.substringAfterLast('/')
+        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .ifBlank { "refund_receipt.pdf" }
+    val outFile = File(dir, safeName)
+    outFile.writeBytes(pdfBytes)
+
+    val pfd = ParcelFileDescriptor.open(outFile, ParcelFileDescriptor.MODE_READ_ONLY)
+    val renderer = PdfRenderer(pfd)
+    return try {
+        val total = renderer.pageCount
+        val limit = minOf(total, 12)
+        val renderedPages = ArrayList<Bitmap>(limit)
+        for (i in 0 until limit) {
+            val page = renderer.openPage(i)
+            try {
+                val targetWidth = 1080
+                val scale = (targetWidth.toFloat() / page.width.coerceAtLeast(1)).coerceIn(1f, 3f)
+                val w = (page.width * scale).toInt().coerceAtLeast(1)
+                val h = (page.height * scale).toInt().coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                renderedPages.add(bmp)
+            } finally {
+                page.close()
+            }
+        }
+        RenderedClaimPdf(file = outFile, pageCount = total, pages = renderedPages)
+    } finally {
+        runCatching { renderer.close() }
+        runCatching { pfd.close() }
+    }
+}
+
+private fun openCachedPdfExternally(
+    context: android.content.Context,
+    file: File
+): Boolean = runCatching {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, "application/pdf")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(intent)
+}.isSuccess
+
+@Composable
+private fun ClaimRefundReceiptSection(
+    receiptUrl: String,
+    onLoadStorageBitmap: suspend (String) -> Bitmap?,
+    onLoadStorageBytes: suspend (String) -> ByteArray
+) {
+    val context = LocalContext.current
+    val trimmed = receiptUrl.trim()
+    val isPdf = trimmed.endsWith(".pdf", ignoreCase = true)
+    val fileLabel = remember(trimmed) { trimmed.substringAfterLast('/').ifBlank { "refund_receipt" } }
+
+    var loading by remember(trimmed) { mutableStateOf(false) }
+    var loadFailed by remember(trimmed) { mutableStateOf(false) }
+    var openError by remember(trimmed) { mutableStateOf<String?>(null) }
+    var showFullScreenImage by remember(trimmed) { mutableStateOf(false) }
+    var showFullScreenPdf by remember(trimmed) { mutableStateOf(false) }
+
+    val imageCacheKey = "rcpt:$trimmed"
+    val bitmap by produceState<Bitmap?>(
+        initialValue = if (!isPdf) ClaimEvidenceImageCache.get(imageCacheKey) else null,
+        key1 = trimmed,
+        key2 = isPdf
+    ) {
+        if (isPdf) {
+            value = null
+            return@produceState
+        }
+        val cached = ClaimEvidenceImageCache.get(imageCacheKey)
+        if (cached != null) {
+            value = cached
+            loading = false
+            return@produceState
+        }
+        loading = true
+        loadFailed = false
+        val decoded = runCatching { onLoadStorageBitmap(trimmed) }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            null
+        }
+        if (decoded != null) {
+            ClaimEvidenceImageCache.put(imageCacheKey, decoded)
+            value = decoded
+        } else {
+            loadFailed = true
+            value = null
+        }
+        loading = false
+    }
+
+    val renderedPdf by produceState<RenderedClaimPdf?>(
+        initialValue = null,
+        key1 = trimmed,
+        key2 = isPdf
+    ) {
+        if (!isPdf) {
+            value = null
+            return@produceState
+        }
+        loading = true
+        loadFailed = false
+        val parsed = runCatching {
+            val bytes = onLoadStorageBytes(trimmed)
+            withContext(Dispatchers.IO) {
+                cacheAndRenderClaimPdf(context, trimmed, bytes)
+            }
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            null
+        }
+        if (parsed != null && parsed.pages.isNotEmpty()) {
+            value = parsed
+        } else {
+            loadFailed = true
+            value = null
+        }
+        loading = false
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Refund Payment Receipt",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Navy
+        )
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFFF8FAFC),
+            border = BorderStroke(1.dp, Color(0xFFD8E0EB)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .let { mod ->
+                    when {
+                        !isPdf && bitmap != null -> mod.clickable { showFullScreenImage = true }
+                        isPdf && renderedPdf != null -> mod.clickable { showFullScreenPdf = true }
+                        else -> mod
+                    }
+                }
+        ) {
+            when {
+                loading -> {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Navy
+                        )
+                        Text(
+                            text = if (isPdf) "Loading PDF receipt…" else "Loading payment receipt…",
+                            fontSize = 12.sp,
+                            color = Muted
+                        )
+                    }
+                }
+                isPdf && renderedPdf != null -> {
+                    val pdf = renderedPdf
+                    if (pdf != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFFEE2E2)
+                                ) {
+                                    Text(
+                                        text = "PDF",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Danger,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = fileLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Navy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${pdf.pageCount} page${if (pdf.pageCount == 1) "" else "s"} · Tap to view full PDF",
+                                        fontSize = 11.sp,
+                                        color = Muted
+                                    )
+                                }
+                            }
+                            Image(
+                                bitmap = pdf.pages.first().asImageBitmap(),
+                                contentDescription = "Refund receipt PDF page 1 preview, tap to open",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(210.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showFullScreenPdf = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                ) {
+                                    Text("View PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        openError = if (openCachedPdfExternally(context, pdf.file)) {
+                                            null
+                                        } else {
+                                            "No external PDF app found — use View PDF to read inside the app."
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                ) {
+                                    Text("Open App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            openError?.let { err ->
+                                Text(err, fontSize = 12.sp, color = Muted)
+                            }
+                        }
+                    }
+                }
+                !isPdf && bitmap != null -> {
+                    bitmap?.let { img ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Image(
+                                bitmap = img.asImageBitmap(),
+                                contentDescription = "Refund payment receipt picture, tap to enlarge",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(210.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Text(
+                                text = "Tap receipt picture to enlarge",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Navy
+                            )
+                        }
+                    }
+                }
+                loadFailed -> {
+                    Text(
+                        text = "Unable to load refund receipt. Pull to refresh and reopen the claim.",
+                        fontSize = 12.sp,
+                        color = Danger,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    val currentBitmap = bitmap
+    if (!isPdf && showFullScreenImage && currentBitmap != null) {
+        FullScreenImageDialog(
+            title = "Refund Payment Receipt",
+            subtitle = "Pinch to zoom",
+            bitmap = currentBitmap,
+            lightBackground = false,
+            onDismiss = { showFullScreenImage = false }
+        )
+    }
+
+    val currentPdf = renderedPdf
+    if (isPdf && showFullScreenPdf && currentPdf != null) {
+        FullScreenPdfDialog(
+            title = "Refund Payment Receipt",
+            pdf = currentPdf,
+            onOpenExternal = {
+                openError = if (openCachedPdfExternally(context, currentPdf.file)) {
+                    null
+                } else {
+                    "No external PDF app found on this device."
+                }
+            },
+            onDismiss = { showFullScreenPdf = false }
+        )
+    }
+}
+
+@Composable
+private fun FullScreenPdfDialog(
+    title: String,
+    pdf: RenderedClaimPdf,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color(0xFF0F172A)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .systemBarsPadding()
+                    .padding(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        val note = if (pdf.pageCount > pdf.pages.size) {
+                            "Showing first ${pdf.pages.size} of ${pdf.pageCount} pages · Use Open App for full PDF"
+                        } else {
+                            "${pdf.pageCount} page${if (pdf.pageCount == 1) "" else "s"}"
+                        }
+                        Text(
+                            text = note,
+                            fontSize = 12.sp,
+                            color = Color(0xFFCBD5E1)
+                        )
+                    }
+                    TextButton(onClick = onOpenExternal) {
+                        Text("Open App", color = Color.White)
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", fontWeight = FontWeight.SemiBold, color = Color.White)
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(pdf.pages.size) { index ->
+                        val pageBitmap = pdf.pages[index]
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Image(
+                                bitmap = pageBitmap.asImageBitmap(),
+                                contentDescription = "$title page ${index + 1}",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White)
+                            )
+                            Text(
+                                text = "Page ${index + 1} of ${pdf.pageCount}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFCBD5E1)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

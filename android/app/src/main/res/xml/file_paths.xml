@@ -3,4 +3,7 @@
     <external-files-path
         name="csiss_downloads"
         path="Download/CSISS/" />
+    <cache-path
+        name="claim_receipts"
+        path="claim_receipts/" />
 </paths>

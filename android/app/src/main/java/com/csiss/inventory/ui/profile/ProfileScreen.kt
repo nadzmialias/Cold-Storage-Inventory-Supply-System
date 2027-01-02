@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.csiss.inventory.data.CsissUser
+import com.csiss.inventory.data.SupplierProfileInfo
 
 private val Navy = Color(0xFF132945)
 private val Background = Color(0xFFF1F6FB)
@@ -29,15 +30,23 @@ private val AlertRed = Color(0xFFC81E32)
 fun ProfileScreen(
     user: CsissUser,
     userEmail: String? = null,
+    supplierProfile: SupplierProfileInfo? = null,
+    isRefreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
     onLogout: () -> Unit
 ) {
     var showLogoutDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(user.userId) {
+        onRefresh?.invoke()
+    }
 
     val roleLabel = when (user.role) {
         "ADMIN" -> "Administrator"
         "SUPPLIER" -> "Supplier"
         else -> "Staff"
     }
+    val effectiveEmail = supplierProfile?.email?.takeIf { it.isNotBlank() } ?: userEmail
 
     Column(
         modifier = Modifier
@@ -47,21 +56,43 @@ fun ProfileScreen(
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = "ACCOUNT",
-                color = Color(0xFF506583),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "ACCOUNT",
+                    color = Color(0xFF506583),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp
+                )
 
-            Text(
-                text = "My Profile",
-                color = TextDark,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.SemiBold
-            )
+                Text(
+                    text = "My Profile",
+                    color = TextDark,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (onRefresh != null) {
+                TextButton(
+                    enabled = !isRefreshing,
+                    onClick = onRefresh
+                ) {
+                    Text(
+                        text = if (isRefreshing) "Refreshing…" else "Refresh",
+                        color = Navy,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         Card(
@@ -122,10 +153,53 @@ fun ProfileScreen(
 
                 ProfileInfoRow(label = "Display Name", value = user.fullName)
                 ProfileInfoRow(label = "Username", value = user.username)
-                if (!userEmail.isNullOrBlank()) {
-                    ProfileInfoRow(label = "Email", value = userEmail)
+                if (!effectiveEmail.isNullOrBlank()) {
+                    ProfileInfoRow(label = "Email", value = effectiveEmail)
                 }
                 ProfileInfoRow(label = "Account Role", value = roleLabel)
+            }
+        }
+
+        if (user.role == "SUPPLIER" && supplierProfile != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "Supplier Company Info",
+                        color = TextDark,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    HorizontalDivider(color = Color(0xFFE8EDF3))
+
+                    ProfileInfoRow(
+                        label = "Company Name",
+                        value = supplierProfile.supplierName.ifBlank { "N/A" }
+                    )
+                    ProfileInfoRow(
+                        label = "Contact Person",
+                        value = supplierProfile.contactPerson.ifBlank { "N/A" }
+                    )
+                    ProfileInfoRow(
+                        label = "Phone Number",
+                        value = supplierProfile.phone.ifBlank { "N/A" }
+                    )
+                    ProfileInfoRow(
+                        label = "Email",
+                        value = supplierProfile.email.ifBlank { "N/A" }
+                    )
+                    ProfileInfoRow(
+                        label = "Address",
+                        value = supplierProfile.address.ifBlank { "N/A" }
+                    )
+                }
             }
         }
 

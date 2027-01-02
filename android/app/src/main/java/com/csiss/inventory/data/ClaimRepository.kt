@@ -3,11 +3,13 @@ package com.csiss.inventory.data
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.net.Uri
+import android.provider.OpenableColumns
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.storage.storage
+import io.ktor.http.ContentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -88,6 +90,7 @@ data class SupplierClaim(
     @SerialName("resolution_notes") val resolutionNotes: String? = null,
     @SerialName("receipt_id") val receiptId: Long? = null,
     @SerialName("refund_qr_url") val refundQrUrl: String? = null,
+    @SerialName("refund_receipt_url") val refundReceiptUrl: String? = null,
     @SerialName("resolution_selected_at") val resolutionSelectedAt: String? = null,
     @SerialName("resolution_selected_by") val resolutionSelectedBy: String? = null,
     @SerialName("created_by") val createdBy: String = "",
@@ -109,6 +112,13 @@ data class ClaimHistory(
 
 @Serializable
 private data class ClaimRequester(val name: String? = null)
+
+data class PickedRefundReceiptInfo(
+    val displayName: String,
+    val isPdf: Boolean,
+    val sizeBytes: Int,
+    val previewBitmap: Bitmap?
+)
 
 class ClaimRepository(private val client: SupabaseClient) {
 
@@ -201,6 +211,75 @@ class ClaimRepository(private val client: SupabaseClient) {
         Unit
     }
 
+    private fun readUriBytesBounded(
+        resolver: ContentResolver,
+        uri: Uri,
+        maxBytes: Int,
+        tooLargeMessage: String
+    ): ByteArray? = resolver.openInputStream(uri)?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                error(tooLargeMessage)
+            }
+            out.write(buf, 0, read)
+        }
+        out.toByteArray()
+    }
+
+    private fun readOpenableDisplayName(resolver: ContentResolver, uri: Uri): String? =
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    private fun hasPdfMagicHeader(bytes: ByteArray): Boolean =
+        bytes.size >= 5 &&
+            bytes[0] == '%'.code.toByte() &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'D'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[4] == '-'.code.toByte()
+
+    private fun compressDecodedClaimBitmap(
+        decoded: Bitmap,
+        preferLosslessPng: Boolean,
+        tooLargeMessage: String
+    ): Pair<String, ByteArray> {
+        val (ext, bytes) = try {
+            if (preferLosslessPng) {
+                val pngOut = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+                val pngBytes = pngOut.toByteArray()
+                if (pngBytes.isNotEmpty() && pngBytes.size <= MAX_QR_BYTES) {
+                    "png" to pngBytes
+                } else {
+                    val jpgOut = ByteArrayOutputStream()
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpgOut)
+                    "jpg" to jpgOut.toByteArray()
+                }
+            } else {
+                val jpgOut = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.JPEG, 88, jpgOut)
+                "jpg" to jpgOut.toByteArray()
+            }
+        } finally {
+            decoded.recycle()
+        }
+
+        if (bytes.isEmpty() || bytes.size > MAX_QR_BYTES) {
+            error(tooLargeMessage)
+        }
+        return ext to bytes
+    }
+
     /**
      * Reads a picked image URI in a single stream pass and decodes a bounded Bitmap.
      * Avoids reopening content URIs multiple times on Android Photo Picker / OEM galleries.
@@ -210,24 +289,135 @@ class ClaimRepository(private val client: SupabaseClient) {
         uri: Uri,
         maxDimension: Int = MAX_QR_DIMENSION
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val rawBytes = resolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16 * 1024)
-            var total = 0
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                total += read
-                if (total > MAX_SOURCE_QR_BYTES) {
-                    error("Selected image exceeds 15 MB. Please choose a smaller picture.")
-                }
-                out.write(buf, 0, read)
-            }
-            out.toByteArray()
-        } ?: return@withContext null
+        val rawBytes = readUriBytesBounded(
+            resolver = resolver,
+            uri = uri,
+            maxBytes = MAX_SOURCE_QR_BYTES,
+            tooLargeMessage = "Selected image exceeds 15 MB. Please choose a smaller picture."
+        ) ?: return@withContext null
 
         if (rawBytes.isEmpty()) return@withContext null
         decodeSampledBitmapFromBytes(rawBytes, maxDimension)
+    }
+
+    /**
+     * Inspects a picked refund receipt URI (PDF or image) and returns metadata + preview bitmap if image.
+     */
+    suspend fun inspectPickedRefundReceipt(
+        resolver: ContentResolver,
+        uri: Uri
+    ): PickedRefundReceiptInfo = withContext(Dispatchers.IO) {
+        val mimeType = resolver.getType(uri).orEmpty().lowercase()
+        val displayName = readOpenableDisplayName(resolver, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "receipt"
+
+        val expectsPdf = mimeType == "application/pdf" ||
+            displayName.endsWith(".pdf", ignoreCase = true)
+        if (!expectsPdf && mimeType.isNotEmpty() && !mimeType.startsWith("image/") && mimeType != "application/octet-stream") {
+            error("Please choose a PDF document or an image picture (PNG, JPG, WebP, HEIC).")
+        }
+
+        val rawBytes = readUriBytesBounded(
+            resolver = resolver,
+            uri = uri,
+            maxBytes = MAX_SOURCE_QR_BYTES,
+            tooLargeMessage = "Selected file is too large. Keep PDFs under 10 MB and pictures under 15 MB."
+        ) ?: error("Couldn't read the selected receipt file.")
+
+        if (rawBytes.isEmpty()) {
+            error("Selected receipt file is empty.")
+        }
+
+        val isPdf = hasPdfMagicHeader(rawBytes)
+        if (isPdf) {
+            if (rawBytes.size > MAX_RECEIPT_PDF_BYTES) {
+                error("PDF receipt exceeds 10 MB. Please choose a smaller PDF file.")
+            }
+            val safeName = if (displayName.endsWith(".pdf", ignoreCase = true)) displayName else "$displayName.pdf"
+            PickedRefundReceiptInfo(
+                displayName = safeName,
+                isPdf = true,
+                sizeBytes = rawBytes.size,
+                previewBitmap = null
+            )
+        } else {
+            if (expectsPdf) {
+                error("Selected file is not a valid PDF document.")
+            }
+            val preview = decodeSampledBitmapFromBytes(rawBytes, MAX_QR_DIMENSION)
+                ?: error("Couldn't read the selected receipt. Choose a valid PDF or image picture.")
+            PickedRefundReceiptInfo(
+                displayName = displayName,
+                isPdf = false,
+                sizeBytes = rawBytes.size,
+                previewBitmap = preview
+            )
+        }
+    }
+
+    /**
+     * Uploads Supplier's refund receipt (PDF or image) to product-images/claim-refund-receipt/<claimId>/.
+     */
+    suspend fun uploadRefundReceipt(
+        resolver: ContentResolver,
+        uri: Uri,
+        claimId: Long
+    ): String = withContext(Dispatchers.IO) {
+        val mimeType = resolver.getType(uri).orEmpty().lowercase()
+        val displayName = readOpenableDisplayName(resolver, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+        val expectsPdf = mimeType == "application/pdf" ||
+            displayName.endsWith(".pdf", ignoreCase = true)
+
+        if (!expectsPdf && mimeType.isNotEmpty() && !mimeType.startsWith("image/") && mimeType != "application/octet-stream") {
+            error("Please upload a PDF document or an image picture for the refund receipt.")
+        }
+
+        val rawBytes = readUriBytesBounded(
+            resolver = resolver,
+            uri = uri,
+            maxBytes = MAX_SOURCE_QR_BYTES,
+            tooLargeMessage = "Selected receipt file exceeds the size limit."
+        ) ?: error("Couldn't read the selected receipt file.")
+
+        if (rawBytes.isEmpty()) {
+            error("Selected receipt file is empty.")
+        }
+
+        val folder = "$CLAIM_REFUND_RECEIPT_FOLDER/$claimId"
+        if (hasPdfMagicHeader(rawBytes)) {
+            if (rawBytes.size > MAX_RECEIPT_PDF_BYTES) {
+                error("PDF receipt exceeds 10 MB. Please choose a smaller PDF file.")
+            }
+            val path = "$folder/${UUID.randomUUID()}.pdf"
+            client.storage
+                .from(CLAIM_QR_BUCKET)
+                .upload(path, rawBytes) {
+                    contentType = ContentType.Application.Pdf
+                }
+            return@withContext path
+        }
+
+        if (expectsPdf) {
+            error("Selected file is not a valid PDF document.")
+        }
+
+        val decoded = decodeSampledBitmapFromBytes(rawBytes, MAX_QR_DIMENSION)
+            ?: error("Couldn't read the selected receipt. Choose a valid PDF or image picture.")
+        val (ext, bytes) = compressDecodedClaimBitmap(
+            decoded = decoded,
+            preferLosslessPng = false,
+            tooLargeMessage = "Receipt picture is too large to upload. Please choose a smaller picture."
+        )
+        val path = "$folder/${UUID.randomUUID()}.$ext"
+        val imageMime = if (ext == "png") ContentType.Image.PNG else ContentType.Image.JPEG
+        client.storage
+            .from(CLAIM_QR_BUCKET)
+            .upload(path, bytes) {
+                contentType = imageMime
+            }
+        path
     }
 
     /**
@@ -280,36 +470,24 @@ class ClaimRepository(private val client: SupabaseClient) {
         val decoded = decodeQrBitmapFromUri(resolver, uri, MAX_QR_DIMENSION)
             ?: error(unreadableMessage)
 
-        val (ext, bytes) = try {
-            if (preferLosslessPng) {
-                val pngOut = ByteArrayOutputStream()
-                decoded.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
-                val pngBytes = pngOut.toByteArray()
-                if (pngBytes.isNotEmpty() && pngBytes.size <= MAX_QR_BYTES) {
-                    "png" to pngBytes
-                } else {
-                    val jpgOut = ByteArrayOutputStream()
-                    decoded.compress(Bitmap.CompressFormat.JPEG, 90, jpgOut)
-                    "jpg" to jpgOut.toByteArray()
-                }
-            } else {
-                val jpgOut = ByteArrayOutputStream()
-                decoded.compress(Bitmap.CompressFormat.JPEG, 88, jpgOut)
-                "jpg" to jpgOut.toByteArray()
-            }
-        } finally {
-            decoded.recycle()
-        }
-
-        if (bytes.isEmpty() || bytes.size > MAX_QR_BYTES) {
-            error(tooLargeMessage)
-        }
+        val (ext, bytes) = compressDecodedClaimBitmap(
+            decoded = decoded,
+            preferLosslessPng = preferLosslessPng,
+            tooLargeMessage = tooLargeMessage
+        )
 
         val path = "$folder/${UUID.randomUUID()}.$ext"
         client.storage
             .from(CLAIM_QR_BUCKET)
             .upload(path, bytes)
         path
+    }
+
+    /** Downloads raw bytes of an authenticated claim file stored under product-images/. */
+    suspend fun downloadStorageBytes(path: String): ByteArray = withContext(Dispatchers.IO) {
+        client.storage
+            .from(CLAIM_QR_BUCKET)
+            .downloadAuthenticated(path)
     }
 
     /** Best-effort cleanup of an uploaded storage image if a save or RPC call fails. */
@@ -338,13 +516,15 @@ class ClaimRepository(private val client: SupabaseClient) {
      * Transition a claim to a new status.
      * [reference] carries courier tracking ref (DISPATCHED) or credit note/bank ref (REFUND_ISSUED / CLOSED REFUND).
      * [receiptId] links the validated Stock-In Purchase Receipt movement when closing a REPLACEMENT claim.
+     * [refundReceiptUrl] stores the supplier's payment receipt (PDF or image) for REFUND_ISSUED.
      */
     suspend fun transition(
         claimId: Long,
         newStatus: String,
         note: String? = null,
         reference: String? = null,
-        receiptId: Long? = null
+        receiptId: Long? = null,
+        refundReceiptUrl: String? = null
     ) = withContext(Dispatchers.IO) {
         client.postgrest.rpc(
             "supplier_claim_transition",
@@ -354,6 +534,7 @@ class ClaimRepository(private val client: SupabaseClient) {
                 put("p_note", note?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("p_reference", reference?.let { JsonPrimitive(it) } ?: JsonNull)
                 put("p_receipt_id", receiptId?.let { JsonPrimitive(it) } ?: JsonNull)
+                put("p_refund_receipt_url", refundReceiptUrl?.let { JsonPrimitive(it) } ?: JsonNull)
             }
         )
         Unit
@@ -363,8 +544,10 @@ class ClaimRepository(private val client: SupabaseClient) {
         const val CLAIM_QR_BUCKET = "product-images"
         const val CLAIM_QR_FOLDER = "claim-qr"
         const val CLAIM_EVIDENCE_FOLDER = "claim-evidence"
+        const val CLAIM_REFUND_RECEIPT_FOLDER = "claim-refund-receipt"
         const val MAX_QR_DIMENSION = 1024
         const val MAX_QR_BYTES = 2 * 1024 * 1024
+        const val MAX_RECEIPT_PDF_BYTES = 10 * 1024 * 1024
         const val MAX_SOURCE_QR_BYTES = 15 * 1024 * 1024
     }
 }

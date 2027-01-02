@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.csiss.inventory.data.Authentication
 import com.csiss.inventory.data.CsissUser
 import com.csiss.inventory.data.PendingPasswordSetupGuard
+import com.csiss.inventory.data.SupplierProfileInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,8 +18,10 @@ import kotlinx.coroutines.launch
 data class AuthUiState(
     val activeUserId: String? = null,
     val profile: CsissUser? = null,
+    val supplierProfile: SupplierProfileInfo? = null,
     val userEmail: String? = null,
     val isLoadingProfile: Boolean = false,
+    val isRefreshingProfile: Boolean = false,
     val profileError: String? = null,
     val isUnauthorized: Boolean = false,
     val isSigningOut: Boolean = false,
@@ -79,7 +82,7 @@ class AuthViewModel(
      * Quietly re-checks account status/role when the app returns to foreground.
      * Keeps the current UI if offline; revokes access immediately if deactivated by Admin.
      */
-    fun refreshProfileQuietly() {
+    fun refreshProfileQuietly(refreshAuthEmail: Boolean = false) {
         val current = _uiState.value
         val expectedUserId = current.activeUserId
         if (
@@ -91,9 +94,15 @@ class AuthViewModel(
         ) return
 
         quietRefreshJob = viewModelScope.launch {
+            if (refreshAuthEmail) {
+                _uiState.update { it.copy(isRefreshingProfile = true) }
+            }
             try {
                 // Skip if supabase-kt is still restoring its in-memory session after returning from background.
                 if (repository.currentUserId() != expectedUserId) return@launch
+                if (refreshAuthEmail) {
+                    repository.refreshSessionQuietly()
+                }
                 val updated = repository.getCurrentProfile()
                 val latest = _uiState.value
                 if (latest.isSigningOut || latest.activeUserId != expectedUserId) return@launch
@@ -103,12 +112,18 @@ class AuthViewModel(
                     updated.status == "ACTIVE" &&
                     updated.role in Authentication.ALLOWED_ROLES
                 ) {
+                    val supplierInfo = if (updated.role == "SUPPLIER") {
+                        repository.getCurrentSupplierProfile() ?: latest.supplierProfile
+                    } else {
+                        null
+                    }
                     _uiState.update {
                         if (it.isSigningOut || it.activeUserId != expectedUserId) {
                             it
                         } else {
                             it.copy(
                                 profile = updated,
+                                supplierProfile = supplierInfo,
                                 userEmail = repository.currentUserEmail()
                             )
                         }
@@ -120,6 +135,7 @@ class AuthViewModel(
                         } else {
                             it.copy(
                                 profile = null,
+                                supplierProfile = null,
                                 isUnauthorized = true,
                                 profileError = "This account is no longer active or authorized for CSISS."
                             )
@@ -130,8 +146,16 @@ class AuthViewModel(
                 throw e
             } catch (_: Exception) {
                 // Ignore transient offline errors during background re-check.
+            } finally {
+                if (refreshAuthEmail) {
+                    _uiState.update { it.copy(isRefreshingProfile = false) }
+                }
             }
         }
+    }
+
+    fun refreshProfile() {
+        refreshProfileQuietly(refreshAuthEmail = true)
     }
 
     fun retrySessionRefresh() {
@@ -185,9 +209,15 @@ class AuthViewModel(
                     user.status == "ACTIVE" &&
                     user.role in Authentication.ALLOWED_ROLES
                 ) {
+                    val supplierInfo = if (user.role == "SUPPLIER") {
+                        repository.getCurrentSupplierProfile()
+                    } else {
+                        null
+                    }
                     _uiState.update {
                         it.copy(
                             profile = user,
+                            supplierProfile = supplierInfo,
                             userEmail = repository.currentUserEmail(),
                             isLoadingProfile = false,
                             profileError = null,
@@ -198,6 +228,7 @@ class AuthViewModel(
                     _uiState.update {
                         it.copy(
                             profile = null,
+                            supplierProfile = null,
                             isLoadingProfile = false,
                             isUnauthorized = true,
                             profileError = "This account is not authorized for CSISS."

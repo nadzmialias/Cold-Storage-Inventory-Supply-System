@@ -5,6 +5,7 @@ import io.github.jan.supabase.auth.SignOutScope
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Columns
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
@@ -23,6 +24,17 @@ data class CsissUser(
     val role: String,
 
     val status: String
+)
+
+@Serializable
+data class SupplierProfileInfo(
+    val supplierId: Long,
+    val supplierName: String = "",
+    val contactPerson: String = "",
+    val phone: String = "",
+    val email: String = "",
+    val address: String = "",
+    val isActive: Boolean = true
 )
 
 /**
@@ -111,6 +123,16 @@ class Authentication {
         client.auth.refreshCurrentSession()
     }
 
+    suspend fun refreshSessionQuietly() {
+        try {
+            client.auth.refreshCurrentSession()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep existing local session if offline or transient error occurs.
+        }
+    }
+
     suspend fun getCurrentProfile(): CsissUser? {
         val userId = client.auth
             .currentUserOrNull()
@@ -132,6 +154,17 @@ class Authentication {
             .decodeList<CsissUser>()
             .firstOrNull()
     }
+
+    suspend fun getCurrentSupplierProfile(): SupplierProfileInfo? =
+        try {
+            client.postgrest
+                .rpc("supplier_own_profile")
+                .decodeAsOrNull<SupplierProfileInfo>()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
 
     suspend fun signOut() {
         try {

@@ -44,6 +44,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.csiss.inventory.data.ClaimRepository
 import com.csiss.inventory.data.SupabaseClientProvider
+import com.csiss.inventory.ui.auth.AuthViewModel
 import com.csiss.inventory.ui.auth.CsissAuthGate
 import com.csiss.inventory.ui.components.CsissBrandBadge
 import com.csiss.inventory.ui.components.SupplierClaimIcon
@@ -119,6 +120,8 @@ class MainActivity : ComponentActivity() {
             ) {
                 val context = LocalContext.current
                 val alertViewModel: AlertViewModel = viewModel()
+                val authViewModel: AuthViewModel = viewModel()
+                val authUiState by authViewModel.uiState.collectAsState()
                 var lastRoute by rememberSaveable { mutableStateOf(Screen.Stock.route) }
 
                 val clearShellSession: () -> Unit = {
@@ -129,6 +132,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 CsissAuthGate(
+                    authViewModel = authViewModel,
                     onSessionCleared = clearShellSession
                 ) { currentUser, userEmail, onLogout ->
                     val alertUiState by alertViewModel.uiState.collectAsState()
@@ -566,6 +570,9 @@ class MainActivity : ComponentActivity() {
                                     ProfileScreen(
                                         user = currentUser,
                                         userEmail = userEmail,
+                                        supplierProfile = authUiState.supplierProfile,
+                                        isRefreshing = authUiState.isRefreshingProfile,
+                                        onRefresh = { authViewModel.refreshProfile() },
                                         onLogout = handleLogout
                                     )
                                 }
