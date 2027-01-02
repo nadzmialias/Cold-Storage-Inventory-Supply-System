@@ -49,7 +49,7 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
                     modifier = Modifier.fillMaxWidth().height(48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Blue)) {
-                    Text("Edit product")
+                    Text("Edit")
                 }
             }
         }
@@ -57,7 +57,7 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
             item {
                 OutlinedButton(onClick = archive, enabled = product.canArchive && !busy,
                     modifier = Modifier.fillMaxWidth().height(48.dp), shape = Shape) {
-                    Text("Archive product", fontWeight = FontWeight.SemiBold)
+                    Text("Archive", fontWeight = FontWeight.SemiBold)
                 }
                 if (!product.canArchive) {
                     Text("Clear remaining stock before archiving.", color = Muted,
@@ -75,7 +75,7 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
                         shape = Shape,
                         colors = ButtonDefaults.buttonColors(containerColor = Blue)
                     ) {
-                        Text("Restore product")
+                        Text("Restore")
                     }
                 }
             }
@@ -86,7 +86,7 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Red.copy(alpha = 0.35f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Red)
-            ) { Text("Delete product", fontWeight = FontWeight.SemiBold) }
+            ) { Text("Delete", fontWeight = FontWeight.SemiBold) }
         }
 
     }
