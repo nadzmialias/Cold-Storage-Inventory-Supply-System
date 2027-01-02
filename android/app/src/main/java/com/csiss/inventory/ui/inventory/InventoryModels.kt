@@ -22,8 +22,9 @@ internal data class Product(
     val isActive: Boolean = true,
     val hasBatches: Boolean = false
 ) {
-    val canArchive: Boolean get() = isActive && quantity == 0.0
-    val canDelete: Boolean get() = quantity == 0.0 && !hasHistory && !hasBatches
+    val isOutOfStock: Boolean get() = quantity == 0.0
+    val canArchive: Boolean get() = isActive && isOutOfStock
+    val canDelete: Boolean get() = isOutOfStock && !hasHistory && !hasBatches
 }
 
 internal enum class StockStatus(val title: String, val foreground: Color, val background: Color) {

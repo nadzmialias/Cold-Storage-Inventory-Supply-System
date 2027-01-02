@@ -80,13 +80,21 @@ internal fun ProductDetails(product: Product, today: LocalDate, back: () -> Unit
                 }
             }
         }
-        if (isAdmin && product.canDelete) item {
+        if (isAdmin && product.isOutOfStock) item {
             OutlinedButton(
-                onClick = delete, enabled = !busy,
+                onClick = delete, enabled = product.canDelete && !busy,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Red.copy(alpha = 0.35f)),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Red)
             ) { Text("Delete", fontWeight = FontWeight.SemiBold) }
+            if (!product.canDelete) {
+                Text(
+                    "Linked history prevents permanent deletion.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
         }
 
     }
