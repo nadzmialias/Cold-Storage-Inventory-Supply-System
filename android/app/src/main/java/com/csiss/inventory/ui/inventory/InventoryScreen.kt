@@ -244,7 +244,7 @@ fun InventoryScreen(
                         when (action) {
                             "archive" -> "Hide ${actionProduct.name} from the active catalogue? Its batch and movement history will be preserved."
                             "restore" -> "Return ${actionProduct.name} to the active catalogue?"
-                            else -> "Permanently delete ${actionProduct.name}? This action cannot be undone."
+                            else -> "Permanently delete ${actionProduct.name} and any automatic low-stock alerts for it? This action cannot be undone."
                         }
                     )
                     if (uiState.actionError.isNotEmpty()) {

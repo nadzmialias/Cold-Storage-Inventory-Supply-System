@@ -86,7 +86,7 @@ private data class ProductRefIdRow(
 
 @Serializable
 private data class ProductAlertRefRow(
-    @SerialName("alert_id") val alertId: Long
+    @SerialName("alert_type") val alertType: String
 )
 
 @Serializable
@@ -132,7 +132,7 @@ internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Produc
                     ),
                     reorders(id),
                     supplier_claims(id),
-                    system_alerts(alert_id)
+                    system_alerts(alert_type)
                     """.trimIndent()
                 )
             ) {
@@ -155,7 +155,7 @@ internal suspend fun loadInventoryProducts(active: Boolean? = true): List<Produc
                 hasHistory = row.batches.isNotEmpty() ||
                     row.reorders.isNotEmpty() ||
                     row.supplierClaims.isNotEmpty() ||
-                    row.systemAlerts.isNotEmpty(),
+                    row.systemAlerts.any { it.alertType != "LOW_STOCK" },
                 name = row.name.orEmpty().ifBlank { "Unnamed product" },
                 category = row.category.orEmpty(),
                 quantity = batchesWithStock.sumOf { it.quantity ?: 0.0 },
